@@ -396,52 +396,136 @@ fn machine_thread(c: &mut Canvas, w: &W, x0: f32) {
     }
 }
 
-/// The user's line drawing of a countersunk hex socket screw, standing
-/// (head up, socket seen slightly from above). Coordinates are pixels of
-/// the 178 × 267 drawing.
+/// Line drawings of standing screws (head up, seen slightly from above)
+/// after the user's drawing of a countersunk screw. Coordinates are pixels
+/// of that 178 × 267 drawing; all share the shank and thread.
+struct Drawn<'a>(&'a U);
+
+/// Centre line and half width of the shank, bottom of its straight part.
+const SHANK_X: f32 = 173.75;
+const SHANK_HALF: f32 = 36.25;
+const SHANK_END: f32 = 298.0;
+
+impl Drawn<'_> {
+    fn p(&self, x: f32, y: f32) -> P {
+        self.0.p((x - 85.0) / 178.0, (y - 52.0) / 267.0)
+    }
+    /// A line width in drawing pixels, never thinner than a printable dot.
+    fn lw(&self, d: f32) -> f32 {
+        self.0.s(d / 178.0).max(1.2)
+    }
+    fn line(&self, c: &mut Canvas, a: (f32, f32), b: (f32, f32), w: f32) {
+        c.line(self.p(a.0, a.1), self.p(b.0, b.1), self.lw(w), 1.0);
+    }
+    fn polyline(&self, c: &mut Canvas, pts: &[(f32, f32)], w: f32) {
+        for s in pts.windows(2) {
+            self.line(c, s[0], s[1], w);
+        }
+    }
+    /// Points of an elliptic arc from angle `a0` to `a1` (0 = right, π/2 = down).
+    fn arc(cx: f32, cy: f32, rx: f32, ry: f32, a0: f32, a1: f32) -> Vec<(f32, f32)> {
+        (0..=24).map(|k| a0 + (a1 - a0) * k as f32 / 24.0).map(|a| (cx + rx * a.cos(), cy + ry * a.sin())).collect()
+    }
+    /// A whole ellipse outline `w` wide.
+    fn ring(&self, c: &mut Canvas, cx: f32, cy: f32, rx: f32, ry: f32, w: f32) {
+        let half = self.lw(w) / self.0.s(1.0 / 178.0) / 2.0;
+        let e = |grow: f32| -> Vec<P> {
+            Self::arc(cx, cy, rx + grow, ry + grow, 0.0, 2.0 * PI).into_iter().map(|(x, y)| self.p(x, y)).collect()
+        };
+        c.fill(&e(half), 1.0);
+        c.fill(&e(-half), 0.0);
+    }
+    /// A hex socket seen from above, with its far wall, `k` times the
+    /// countersunk screw's.
+    fn socket(&self, c: &mut Canvas, cx: f32, cy: f32, k: f32) {
+        let q = |x: f32, y: f32| (cx + x * k, cy + y * k);
+        let hex = [q(-30.0, 0.0), q(-15.0, -11.0), q(15.0, -11.0), q(30.0, 0.0), q(15.0, 11.0), q(-15.0, 11.0)];
+        for i in 0..6 {
+            self.line(c, hex[i], hex[(i + 1) % 6], 5.0);
+        }
+        self.polyline(c, &[q(-15.0, -11.0), q(-10.0, 3.0), q(10.0, 3.0), q(15.0, -11.0)], 4.0);
+    }
+    /// The shank from `side_top` (where its sides leave the head) with a
+    /// rounded end, and thread lines from `thread_top` down.
+    fn shank(&self, c: &mut Canvas, side_top: f32, thread_top: f32) {
+        let (l, r) = (SHANK_X - SHANK_HALF, SHANK_X + SHANK_HALF);
+        let mut out = vec![(l, side_top)];
+        out.extend(Self::arc(l + 14.0, SHANK_END, 14.0, 14.0, PI, FRAC_PI_2));
+        out.extend(Self::arc(r - 14.0, SHANK_END, 14.0, 14.0, FRAC_PI_2, 0.0));
+        out.push((r, side_top));
+        self.polyline(c, &out, 8.0);
+        let mut y = thread_top;
+        while y <= 301.0 {
+            self.line(c, (l + 0.5, y + 2.0), (r - 1.0, y - 3.0), 4.0);
+            y += 10.85;
+        }
+    }
+}
+
 fn drawn_countersunk(c: &mut Canvas, u: &U) {
-    let p = |x: f32, y: f32| u.p((x - 85.0) / 178.0, (y - 52.0) / 267.0);
-    // Line widths in drawing pixels, never thinner than a printable dot.
-    let lw = |d: f32| u.s(d / 178.0).max(1.2);
-    let line = |c: &mut Canvas, a: (f32, f32), b: (f32, f32), w: f32| c.line(p(a.0, a.1), p(b.0, b.1), lw(w), 1.0);
-    // Head: the top face as an elliptic ring.
-    let ring = |rx: f32, ry: f32| -> Vec<P> {
-        (0..48).map(|k| k as f32 * PI / 24.0).map(|a| p(173.5 + rx * a.cos(), 86.0 + ry * a.sin())).collect()
-    };
-    let half = (lw(9.0) / u.s(1.0 / 178.0)) / 2.0;
-    c.fill(&ring(82.5 + half, 27.5 + half), 1.0);
-    c.fill(&ring(82.5 - half, 27.5 - half), 0.0);
-    // Cone down to the shank.
-    line(c, (96.0, 100.0), (137.5, 152.0), 9.0);
-    line(c, (251.0, 100.0), (210.0, 152.0), 9.0);
-    line(c, (137.5, 152.0), (210.0, 152.0), 8.0);
-    // Shank with rounded end.
-    let mut shank = vec![(137.5, 152.0)];
-    shank.extend((0..=8).map(|k| k as f32 * FRAC_PI_2 / 8.0).map(|a| (151.5 - 14.0 * a.cos(), 298.0 + 14.0 * a.sin())));
-    shank.extend((0..=8).map(|k| k as f32 * FRAC_PI_2 / 8.0).map(|a| (196.0 + 14.0 * a.sin(), 298.0 + 14.0 * a.cos())));
-    shank.push((210.0, 152.0));
-    for w in shank.windows(2) {
-        line(c, w[0], w[1], 8.0);
-    }
-    // Thread: thin lines rising slightly to the right.
-    for k in 0..13 {
-        let y = 170.0 + k as f32 * 10.85;
-        line(c, (138.0, y + 2.0), (209.0, y - 3.0), 4.0);
-    }
-    // Hex socket in perspective, with its far wall.
-    let hex = [(143.0, 85.0), (158.0, 74.0), (189.0, 74.0), (203.0, 85.0), (189.0, 96.0), (158.0, 96.0)];
+    let d = Drawn(u);
+    d.ring(c, 173.5, 86.0, 82.5, 27.5, 9.0);
+    d.line(c, (96.0, 100.0), (137.5, 152.0), 9.0);
+    d.line(c, (251.0, 100.0), (210.0, 152.0), 9.0);
+    d.line(c, (137.5, 152.0), (210.0, 152.0), 8.0);
+    d.shank(c, 152.0, 170.0);
+    d.socket(c, 173.0, 85.0, 1.0);
+}
+
+/// ISO 4762: a tall cylinder, hex socket on top.
+fn drawn_socket_cap(c: &mut Canvas, u: &U) {
+    let d = Drawn(u);
+    let (cx, rx, ry, top, bottom) = (SHANK_X, 58.0, 19.0, 78.0, 146.0);
+    d.ring(c, cx, top, rx, ry, 9.0);
+    d.line(c, (cx - rx, top), (cx - rx, bottom), 9.0);
+    d.line(c, (cx + rx, top), (cx + rx, bottom), 9.0);
+    d.polyline(c, &Drawn::arc(cx, bottom, rx, ry, PI, 0.0), 9.0);
+    // Where the shank's sides meet the head's lower edge.
+    let meet = bottom + ry * (1.0 - (SHANK_HALF / rx).powi(2)).sqrt();
+    d.shank(c, meet, bottom + ry + 14.0);
+    d.socket(c, cx, top, 0.95);
+}
+
+/// ISO 7380: a low dome on a thin rim, hex socket in the dome.
+fn drawn_button(c: &mut Canvas, u: &U) {
+    let d = Drawn(u);
+    let (cx, rx, ry, rim, edge) = (SHANK_X, 74.0, 22.0, 128.0, 11.0);
+    // Dome outline over the rim, the dome's foot, and the rim's lower edge.
+    d.polyline(c, &Drawn::arc(cx, rim, rx, 46.0, PI, 2.0 * PI), 9.0);
+    d.polyline(c, &Drawn::arc(cx, rim, rx, ry, PI, 0.0), 5.0);
+    d.polyline(c, &Drawn::arc(cx, rim + edge, rx, ry, PI, 0.0), 9.0);
+    d.line(c, (cx - rx, rim), (cx - rx, rim + edge), 9.0);
+    d.line(c, (cx + rx, rim), (cx + rx, rim + edge), 9.0);
+    let meet = rim + edge + ry * (1.0 - (SHANK_HALF / rx).powi(2)).sqrt();
+    d.shank(c, meet, rim + edge + ry + 14.0);
+    d.socket(c, cx, rim - 24.0, 0.8);
+}
+
+/// ISO 4017: a hex prism, corners left and right.
+fn drawn_hex(c: &mut Canvas, u: &U) {
+    let d = Drawn(u);
+    let (cx, r, top, h) = (SHANK_X, 68.0, 80.0, 48.0);
+    let k = r * 0.866 * 0.3;
+    let face = [(cx - r, top), (cx - r / 2.0, top - k), (cx + r / 2.0, top - k), (cx + r, top), (cx + r / 2.0, top + k), (cx - r / 2.0, top + k)];
     for i in 0..6 {
-        line(c, hex[i], hex[(i + 1) % 6], 5.0);
+        d.line(c, face[i], face[(i + 1) % 6], 9.0);
     }
-    line(c, (158.0, 74.0), (163.0, 88.0), 4.0);
-    line(c, (189.0, 74.0), (184.0, 88.0), 4.0);
-    line(c, (163.0, 88.0), (184.0, 88.0), 4.0);
+    // The three side faces in front: vertical edges and the lower outline.
+    let low = [(cx - r, top + h), (cx - r / 2.0, top + k + h), (cx + r / 2.0, top + k + h), (cx + r, top + h)];
+    for (i, &(x, y)) in [face[0], face[5], face[4], face[3]].iter().enumerate() {
+        d.line(c, (x, y), low[i], if i == 0 || i == 3 { 9.0 } else { 7.0 });
+    }
+    d.polyline(c, &low, 9.0);
+    d.shank(c, top + k + h, top + k + h + 18.0);
 }
 
 /// The everyday screws, top view and side view (wide pictograms after
 /// the user's own drawings), led by the user's standing countersunk screw.
 pub const SCREWS: &[Picto] = &[
     picto!(68, "Senkkopfschraube (Zeichnung)", 178.0 / 267.0, drawn_countersunk),
+    picto!(71, "Zylinderkopfschraube (Zeichnung)", 178.0 / 267.0, drawn_socket_cap),
+    picto!(72, "Linsenkopfschraube (Zeichnung)", 178.0 / 267.0, drawn_button),
+    picto!(73, "Sechskantschraube (Zeichnung)", 178.0 / 267.0, drawn_hex),
     picto!(64, "Senkkopf Innensechskant (mit Draufsicht)", 3.0, |c, u| {
         let w = W(u);
         w.disc(c, 50.0, 50.0, 40.0, 1.0);
