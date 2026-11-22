@@ -396,120 +396,52 @@ fn machine_thread(c: &mut Canvas, w: &W, x0: f32) {
     }
 }
 
-/// A rendered picture as a pictogram: 8-bit gray, row-major, 255 marks
-/// the background (the object itself is at most 254).
-struct Photo {
-    data: &'static [u8],
-    w: usize,
-    h: usize,
-}
-
-/// The user's countersunk hex socket screw (a 3D rendering), lying flat
-/// with the head on the left, and as drawn (diagonal).
-const SCREW_PHOTO: Photo = Photo { data: include_bytes!("../assets/screw_photo_hor.gray"), w: 343, h: 160 };
-const SCREW_PHOTO_DIAG: Photo = Photo { data: include_bytes!("../assets/screw_photo_diag.gray"), w: 220, h: 220 };
-
-/// How a photo's grays become dots.
-#[derive(Clone, Copy, PartialEq)]
-enum Shade {
-    /// Outline plus the dark shadows: reads like a line drawing.
-    Lines,
-    /// Outline plus error-diffused grays: closest to the picture.
-    Dither,
-}
-
-/// Draw `p` into the box: box-filtered to the dot grid, outlined, shaded.
-fn photo(c: &mut Canvas, u: &U, p: &Photo, shade: Shade) {
-    let r = u.r;
-    if r.w() < 2.0 || r.h() < 2.0 {
-        return;
-    }
-    let (gx0, gy0) = (r.x0.floor() as i32, r.y0.floor() as i32);
-    let (nx, ny) = ((r.x1.ceil() as i32 - gx0) as usize, (r.y1.ceil() as i32 - gy0) as usize);
-    let mut inside = vec![false; nx * ny];
-    let mut gray = vec![1.0f32; nx * ny];
-    // Source pixels under dot `i` along one axis: [lo, hi).
-    let src = |i: usize, g0: i32, o: f32, len: f32, n: usize| {
-        let a = ((g0 + i as i32) as f32 - o) / len * n as f32;
-        let b = ((g0 + i as i32 + 1) as f32 - o) / len * n as f32;
-        let lo = (a.max(0.0) as usize).min(n - 1);
-        let hi = (b.ceil().max(0.0) as usize).clamp(lo + 1, n);
-        (lo, hi)
+/// The user's line drawing of a countersunk hex socket screw, standing
+/// (head up, socket seen slightly from above). Coordinates are pixels of
+/// the 178 × 267 drawing.
+fn drawn_countersunk(c: &mut Canvas, u: &U) {
+    let p = |x: f32, y: f32| u.p((x - 85.0) / 178.0, (y - 52.0) / 267.0);
+    // Line widths in drawing pixels, never thinner than a printable dot.
+    let lw = |d: f32| u.s(d / 178.0).max(1.2);
+    let line = |c: &mut Canvas, a: (f32, f32), b: (f32, f32), w: f32| c.line(p(a.0, a.1), p(b.0, b.1), lw(w), 1.0);
+    // Head: the top face as an elliptic ring.
+    let ring = |rx: f32, ry: f32| -> Vec<P> {
+        (0..48).map(|k| k as f32 * PI / 24.0).map(|a| p(173.5 + rx * a.cos(), 86.0 + ry * a.sin())).collect()
     };
-    for ty in 0..ny {
-        let (y0, y1) = src(ty, gy0, r.y0, r.h(), p.h);
-        for tx in 0..nx {
-            let (x0, x1) = src(tx, gx0, r.x0, r.w(), p.w);
-            let (mut sum, mut n, mut all) = (0u32, 0u32, 0u32);
-            for y in y0..y1 {
-                for &v in &p.data[y * p.w + x0..y * p.w + x1] {
-                    all += 1;
-                    if v != 255 {
-                        sum += u32::from(v);
-                        n += 1;
-                    }
-                }
-            }
-            if n * 2 >= all {
-                inside[ty * nx + tx] = true;
-                gray[ty * nx + tx] = sum as f32 / n as f32 / 255.0;
-            }
-        }
+    let half = (lw(9.0) / u.s(1.0 / 178.0)) / 2.0;
+    c.fill(&ring(82.5 + half, 27.5 + half), 1.0);
+    c.fill(&ring(82.5 - half, 27.5 - half), 0.0);
+    // Cone down to the shank.
+    line(c, (96.0, 100.0), (137.5, 152.0), 9.0);
+    line(c, (251.0, 100.0), (210.0, 152.0), 9.0);
+    line(c, (137.5, 152.0), (210.0, 152.0), 8.0);
+    // Shank with rounded end.
+    let mut shank = vec![(137.5, 152.0)];
+    shank.extend((0..=8).map(|k| k as f32 * FRAC_PI_2 / 8.0).map(|a| (151.5 - 14.0 * a.cos(), 298.0 + 14.0 * a.sin())));
+    shank.extend((0..=8).map(|k| k as f32 * FRAC_PI_2 / 8.0).map(|a| (196.0 + 14.0 * a.sin(), 298.0 + 14.0 * a.cos())));
+    shank.push((210.0, 152.0));
+    for w in shank.windows(2) {
+        line(c, w[0], w[1], 8.0);
     }
-    let is_in = |x: i32, y: i32| x >= 0 && y >= 0 && (x as usize) < nx && (y as usize) < ny && inside[y as usize * nx + x as usize];
-    let mut ink = vec![false; nx * ny];
-    for ty in 0..ny {
-        for tx in 0..nx {
-            let i = ty * nx + tx;
-            if !inside[i] {
-                continue;
-            }
-            let (x, y) = (tx as i32, ty as i32);
-            let edge = (-1..=1).any(|dy| (-1..=1).any(|dx| !is_in(x + dx, y + dy)));
-            ink[i] = edge || (shade == Shade::Lines && gray[i] < 110.0 / 255.0);
-        }
+    // Thread: thin lines rising slightly to the right.
+    for k in 0..13 {
+        let y = 170.0 + k as f32 * 10.85;
+        line(c, (138.0, y + 2.0), (209.0, y - 3.0), 4.0);
     }
-    if shade == Shade::Dither {
-        // Stretch the picture's range (shadows ~60, lit faces ~235) to
-        // black..white, then Floyd–Steinberg inside the outline.
-        let mut v: Vec<f32> = gray.iter().map(|g| ((g * 255.0 - 60.0) / 175.0).clamp(0.0, 1.0)).collect();
-        for ty in 0..ny {
-            for tx in 0..nx {
-                let i = ty * nx + tx;
-                if !inside[i] {
-                    continue;
-                }
-                let black = v[i] < 0.5;
-                ink[i] |= black;
-                let err = v[i] - if black { 0.0 } else { 1.0 };
-                let mut spread = |dx: i32, dy: i32, f: f32| {
-                    let (x, y) = (tx as i32 + dx, ty as i32 + dy);
-                    if is_in(x, y) {
-                        v[y as usize * nx + x as usize] += err * f;
-                    }
-                };
-                spread(1, 0, 7.0 / 16.0);
-                spread(-1, 1, 3.0 / 16.0);
-                spread(0, 1, 5.0 / 16.0);
-                spread(1, 1, 1.0 / 16.0);
-            }
-        }
+    // Hex socket in perspective, with its far wall.
+    let hex = [(143.0, 85.0), (158.0, 74.0), (189.0, 74.0), (203.0, 85.0), (189.0, 96.0), (158.0, 96.0)];
+    for i in 0..6 {
+        line(c, hex[i], hex[(i + 1) % 6], 5.0);
     }
-    for ty in 0..ny {
-        for tx in 0..nx {
-            if ink[ty * nx + tx] {
-                c.add(gx0 + tx as i32, gy0 + ty as i32, 1.0);
-            }
-        }
-    }
+    line(c, (158.0, 74.0), (163.0, 88.0), 4.0);
+    line(c, (189.0, 74.0), (184.0, 88.0), 4.0);
+    line(c, (163.0, 88.0), (184.0, 88.0), 4.0);
 }
 
 /// The everyday screws, top view and side view (wide pictograms after
-/// the user's own drawings), led by the user's rendered screw.
+/// the user's own drawings), led by the user's standing countersunk screw.
 pub const SCREWS: &[Picto] = &[
-    picto!(68, "Senkkopfschraube Bild (Linien)", 343.0 / 160.0, |c, u| photo(c, u, &SCREW_PHOTO, Shade::Lines)),
-    picto!(69, "Senkkopfschraube Bild (Raster)", 343.0 / 160.0, |c, u| photo(c, u, &SCREW_PHOTO, Shade::Dither)),
-    picto!(70, "Senkkopfschraube Bild schräg (Raster)", |c, u| photo(c, u, &SCREW_PHOTO_DIAG, Shade::Dither)),
+    picto!(68, "Senkkopfschraube (Zeichnung)", 178.0 / 267.0, drawn_countersunk),
     picto!(64, "Senkkopf Innensechskant (mit Draufsicht)", 3.0, |c, u| {
         let w = W(u);
         w.disc(c, 50.0, 50.0, 40.0, 1.0);
