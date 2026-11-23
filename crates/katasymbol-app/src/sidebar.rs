@@ -1,7 +1,7 @@
 //! The design controls on the left.
 
 use crate::style::*;
-use crate::{App, Mode, Slot};
+use crate::{App, Mode, Slot, Target};
 use eframe::egui::{self, Color32, RichText, Sense, Stroke};
 use katasymbol_core::icons;
 use crate::THUMB_LEN;
@@ -138,26 +138,12 @@ impl App {
 
     fn image_section(&mut self, ui: &mut egui::Ui) {
         section(ui, I_PICTURE, "Bild", |ui| {
-            ui.horizontal(|ui| {
-                if ui.add(egui::Button::new(format!("{I_FOLDER}  Bild öffnen …")).min_size(egui::vec2(0.0, 30.0))).clicked() {
-                    self.pick_image(ui.ctx());
-                }
-                if self.design.image.is_some() && ui.button(format!("{I_TIMES}  Entfernen")).clicked() {
-                    self.design.image = None;
-                }
-            });
-            match &self.design.image {
-                Some(p) => ui.label(RichText::new(p.file_name().map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into())).weak()),
-                None => ui.label(RichText::new("… oder eine PNG/JPEG-Datei ins Fenster ziehen.").weak()),
-            };
+            ui.label(RichText::new("Ein eigenes Bild als ganzes Etikett. Neben dem Text: unter Symbole bei „Eigene Bilder“.").weak());
+            self.library_grid(ui, self.design.image_id, Target::Content);
+            if let Some(id) = self.design.image_id {
+                self.image_look(ui, id);
+            }
             let d = &mut self.design;
-            ui.horizontal(|ui| {
-                ui.allocate_ui_with_layout(egui::vec2(122.0, 20.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.set_min_width(122.0);
-                    ui.label("Schwelle");
-                });
-                ui.add(egui::Slider::new(&mut d.threshold, 1..=254)).on_hover_text("Hellere Werte drucken mehr Grautöne schwarz");
-            });
             ui.horizontal(|ui| {
                 for (a, icon, tip) in [(Align::Left, I_ALIGN_L, "Links"), (Align::Center, I_ALIGN_C, "Mitte"), (Align::Right, I_ALIGN_R, "Rechts")] {
                     if toggle(ui, d.label.align == a, icon, tip) {
@@ -172,6 +158,86 @@ impl App {
         });
     }
 
+    /// The user's pictures with an "add" button; a click puts one to use
+    /// for `target` (or takes it out again), right click deletes.
+    fn library_grid(&mut self, ui: &mut egui::Ui, selected: Option<u32>, target: Target) {
+        let ctx = ui.ctx().clone();
+        let tint = ui.visuals().text_color();
+        let items: Vec<(u32, String)> = self.library.images.iter().map(|i| (i.id, i.name.clone())).collect();
+        let (mut pick, mut delete) = (None, None);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+            let add = egui::Button::new(format!("{I_PLUS}  Bild hinzufügen …")).min_size(egui::vec2(0.0, 38.0));
+            if ui.add(add).on_hover_text("PNG, JPEG, GIF, WebP – oder ein Bild ins Fenster ziehen").clicked() {
+                self.pick_image(&ctx, target);
+            }
+            for (id, name) in &items {
+                let ch = icons::custom(*id);
+                let tex = self.icon_texture(&ctx, ch);
+                let a = self.icon_aspect(ch).clamp(0.25, 4.0);
+                let size = egui::vec2((30.0 * a).min(90.0), (30.0f32).min(90.0 / a));
+                let b = egui::Button::image(egui::Image::new(&tex).fit_to_exact_size(size).tint(tint))
+                    .selected(selected == Some(*id))
+                    .min_size(egui::vec2(40.0, 38.0));
+                let r = ui.add(b).on_hover_text(format!("{name}\nRechtsklick oder lange drücken: löschen"));
+                if r.clicked() {
+                    pick = Some(*id);
+                }
+                r.context_menu(|ui| {
+                    if ui.button(format!("{I_TIMES}  „{name}“ löschen")).clicked() {
+                        delete = Some(*id);
+                        ui.close();
+                    }
+                });
+            }
+        });
+        if items.is_empty() {
+            ui.label(RichText::new("Noch keine eigenen Bilder. Sie bleiben gespeichert, bis du sie löschst.").weak().small());
+        }
+        if let Some(id) = pick {
+            if selected == Some(id) {
+                match target {
+                    Target::Content => self.design.image_id = None,
+                    Target::Icon => {
+                        if self.slot == Slot::Left { self.design.label.icon_left = None } else { self.design.label.icon_right = None }
+                    }
+                }
+            } else {
+                self.use_image(id, target);
+            }
+        }
+        if let Some(id) = delete {
+            self.delete_image(id);
+        }
+    }
+
+    /// How picture `id` prints: threshold or dithered, and how dark.
+    fn image_look(&mut self, ui: &mut egui::Ui, id: u32) {
+        let Some(img) = self.library.get(id) else { return };
+        let (mut threshold, mut dither, name) = (img.threshold, img.dither, img.name.clone());
+        ui.horizontal(|ui| {
+            let short: String = if name.chars().count() > 20 { name.chars().take(19).chain(['…']).collect() } else { name.clone() };
+            ui.label(RichText::new(short).strong()).on_hover_text(&name);
+            if toggle(ui, !dither, "Schwarzweiß", "Eine Helligkeitsgrenze: für Zeichnungen, Logos, Text") {
+                dither = false;
+            }
+            if toggle(ui, dither, "Raster", "Grautöne als Punktmuster: für Fotos und schattierte Bilder") {
+                dither = true;
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.allocate_ui_with_layout(egui::vec2(122.0, 20.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.set_min_width(122.0);
+                ui.label("Schwärzung");
+            });
+            ui.add(egui::Slider::new(&mut threshold, 1..=254)).on_hover_text("Höher: mehr wird schwarz (Standard 128)");
+            if threshold != 128 && ui.small_button(I_UNDO).on_hover_text("Zurück auf 128").clicked() {
+                threshold = 128;
+            }
+        });
+        self.library.set_look(id, threshold, dither);
+    }
+
     fn icon_section(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         let tint = ui.visuals().text_color();
@@ -184,11 +250,12 @@ impl App {
                         let b = match icon {
                             Some(ch) => {
                                 let tex = self.icon_texture(&ctx, ch);
-                                egui::Button::image(egui::Image::new(&tex).fit_to_exact_size(egui::vec2(34.0 * icons::aspect(ch).min(2.0), 34.0 / (icons::aspect(ch) / 2.0).max(1.0))).tint(tint))
+                                let a = self.icon_aspect(ch);
+                                egui::Button::image(egui::Image::new(&tex).fit_to_exact_size(egui::vec2(34.0 * a.min(2.0), 34.0 / (a / 2.0).max(1.0))).tint(tint))
                             }
                             None => egui::Button::new(RichText::new("–").size(24.0)),
                         };
-                        let tip = icon.and_then(icons::name).unwrap_or("leer");
+                        let tip = icon.map_or_else(|| "leer".to_owned(), |ch| self.icon_name(ch));
                         if ui.add(b.selected(self.slot == slot).min_size(egui::vec2(64.0, 50.0))).on_hover_text(format!("{name}: {tip} – unten auswählen")).clicked() {
                             self.slot = slot;
                         }
@@ -209,6 +276,11 @@ impl App {
                     ui.checkbox(&mut l.separator, "Trennstrich");
                 });
             });
+            // The user's picture in the selected slot: how it prints.
+            let current = if self.slot == Slot::Left { self.design.label.icon_left } else { self.design.label.icon_right };
+            if let Some(id) = current.and_then(icons::custom_id) {
+                self.image_look(ui, id);
+            }
             ui.add_space(4.0);
             crate::keyboard::text_edit(ui, "icon-filter", &mut self.icon_filter, false, "Symbol suchen … (z. B. Schraube, Torx, Herz)", |t| {
                 egui::TextEdit::singleline(t).desired_width(f32::INFINITY)
@@ -218,13 +290,23 @@ impl App {
             if filter.is_empty() {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+                    let own = egui::Button::new(RichText::new(format!("{I_PICTURE}  Eigene Bilder")).size(12.5)).selected(self.own_tab).corner_radius(12);
+                    if ui.add(own).clicked() {
+                        self.own_tab = true;
+                    }
                     for (i, g) in self.icon_groups.iter().enumerate() {
-                        if ui.add(egui::Button::new(RichText::new(g.name).size(12.5)).selected(self.icon_group == i).corner_radius(12)).clicked() {
+                        if ui.add(egui::Button::new(RichText::new(g.name).size(12.5)).selected(!self.own_tab && self.icon_group == i).corner_radius(12)).clicked() {
                             self.icon_group = i;
+                            self.own_tab = false;
                         }
                     }
                 });
                 ui.add_space(2.0);
+            }
+            if filter.is_empty() && self.own_tab {
+                let selected = current.and_then(icons::custom_id);
+                self.library_grid(ui, selected, Target::Icon);
+                return;
             }
             let shown: Vec<icons::Icon> = if filter.is_empty() {
                 self.icon_groups.get(self.icon_group).map(|g| g.icons.clone()).unwrap_or_default()
@@ -243,7 +325,6 @@ impl App {
             if shown.is_empty() {
                 ui.label(RichText::new("Kein Symbol gefunden.").weak());
             }
-            let current = if self.slot == Slot::Left { self.design.label.icon_left } else { self.design.label.icon_right };
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
                 for ic in shown {

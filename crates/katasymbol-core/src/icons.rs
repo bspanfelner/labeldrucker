@@ -9,6 +9,20 @@ use ab_glyph::{Font, FontRef};
 /// Font Awesome 4.7 (`fontawesome-webfont.ttf`).
 pub const FONT_DATA: &[u8] = include_bytes!("../assets/fontawesome-webfont.ttf");
 
+/// The user's own pictures as icons live on code points from here (plane
+/// 15 private use), one per picture id.
+pub const CUSTOM_FIRST: u32 = 0xF0000;
+
+/// The code point for the user's picture `id`.
+pub fn custom(id: u32) -> char {
+    char::from_u32(CUSTOM_FIRST + id.min(0xFFFD)).unwrap_or('\u{F0000}')
+}
+
+/// The picture id behind a custom icon code point.
+pub fn custom_id(ch: char) -> Option<u32> {
+    (ch as u32).checked_sub(CUSTOM_FIRST).filter(|&i| i <= 0xFFFD)
+}
+
 /// The bundled icon font.
 pub fn font() -> FontRef<'static> {
     FontRef::try_from_slice(FONT_DATA).expect("bundled icon font is valid")

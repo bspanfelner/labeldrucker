@@ -19,6 +19,8 @@ pub struct Picture {
     pub gray: Vec<u8>,
     /// Darker than this prints.
     pub threshold: u8,
+    /// Error-diffused grays (photos) instead of the threshold (drawings).
+    pub dither: bool,
 }
 
 /// Everything that makes up a label.
@@ -45,6 +47,10 @@ pub struct Label {
     /// Dots across the printed band: the printer's, not part of the design.
     #[cfg_attr(feature = "serde", serde(skip))]
     pub height: usize,
+    /// The user's own pictures used as icons, by their code point (see
+    /// [`crate::icons::custom`]): supplied by the app, not part of the design.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub custom_icons: Vec<(char, std::sync::Arc<Picture>)>,
 }
 
 impl Default for Label {
@@ -62,6 +68,7 @@ impl Default for Label {
             invert: false,
             end_margin: DEFAULT_END_MARGIN,
             height: HEAD_DOTS,
+            custom_icons: Vec::new(),
         }
     }
 }
@@ -82,6 +89,19 @@ impl Label {
         if self.height == 0 { HEAD_DOTS } else { self.height.min(crate::page::MAX_DOTS) }
     }
 
+    fn custom(&self, ch: char) -> Option<&Picture> {
+        self.custom_icons.iter().find(|(c, _)| *c == ch).map(|(_, p)| &**p)
+    }
+
+    /// Width / height of icon `ch`.
+    fn icon_aspect(&self, ch: char) -> f32 {
+        match self.custom(ch) {
+            Some(p) if p.height > 0 => p.width as f32 / p.height as f32,
+            Some(_) => 1.0,
+            None => crate::icons::aspect(ch),
+        }
+    }
+
     fn icon_gap(&self) -> f32 {
         self.frame.padding.max(4.0) * if self.separator { 2.0 } else { 1.0 }
     }
@@ -96,7 +116,7 @@ impl Label {
         // Wide pictograms get their width (at most half the content each),
         // a narrower box then shrinks them in height.
         let size = |ch: char| {
-            let a = crate::icons::aspect(ch).max(0.1);
+            let a = self.icon_aspect(ch).max(0.1);
             let w = (side * a).min(content.w() / 2.0);
             (w, w / a)
         };
@@ -141,7 +161,10 @@ impl Label {
         let content = self.frame.draw(&mut c, area, icons);
         let l = self.layout(content);
         for (ch, r) in l.icons.iter().flatten() {
-            crate::icons::draw(&mut c, icons, *ch, *r);
+            match self.custom(*ch) {
+                Some(p) => c.picture(p, *r, 0),
+                None => crate::icons::draw(&mut c, icons, *ch, *r),
+            }
         }
         for s in &l.separators {
             c.fill_rect(*s, 1.0);
@@ -153,7 +176,7 @@ impl Label {
                     Align::Center => 0,
                     Align::Right => 1,
                 };
-                c.image(&p.gray, p.width, p.height, l.body, align, p.threshold);
+                c.picture(p, l.body, align);
             }
             None if !self.text.trim().is_empty() => {
                 text::draw(&mut c, font, &self.text, l.body, self.size_px, self.align);
@@ -221,6 +244,35 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn custom_pictures_work_as_icons() {
+        // A wide picture: black left half, mid gray right half.
+        let (w, h) = (60, 20);
+        let gray = (0..w * h).map(|i| if i % w < w / 2 { 0 } else { 128 }).collect();
+        let mut pic = Picture { width: w, height: h, gray, threshold: 128, dither: false };
+        let ch = icons::custom(3);
+        let label = |pic: &Picture| Label {
+            length: 800,
+            icon_left: Some(ch),
+            custom_icons: vec![(ch, std::sync::Arc::new(pic.clone()))],
+            ..Label::default()
+        };
+        let i = icons::font();
+        let c = label(&pic).canvas(&i, &i, None);
+        let ink = |c: &Canvas, x0: usize, x1: usize| (x0..x1).flat_map(|x| (0..c.height).map(move |y| (x, y))).filter(|&(x, y)| c.get(x, y) >= 0.5).count();
+        // Laid out with its 3:1 aspect: ~86 dots high -> ~258 wide, from the end margin.
+        let m = DEFAULT_END_MARGIN as usize;
+        let solid = ink(&c, m + 10, m + 100);
+        assert!(solid > 80 * 80, "black half: {solid}");
+        // Thresholded at 128 the gray half stays white, dithered it is about half black.
+        let right = ink(&c, m + 150, m + 240);
+        assert!(right < 100, "thresholded gray: {right}");
+        pic.dither = true;
+        let c = label(&pic).canvas(&i, &i, None);
+        let right = ink(&c, m + 150, m + 240) as f32 / (90.0 * 86.0);
+        assert!((0.35..0.65).contains(&right), "dithered gray covers {right}");
     }
 
     #[test]

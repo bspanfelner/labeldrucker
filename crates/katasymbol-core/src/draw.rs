@@ -254,6 +254,74 @@ impl Canvas {
         }
     }
 
+    /// Draw `p` as large as fits into `r` (`align` -1 left, 0 centre, 1
+    /// right): thresholded, or box-filtered and error-diffused.
+    pub fn picture(&mut self, p: &crate::label::Picture, r: Rect, align: i8) {
+        if !p.dither {
+            self.image(&p.gray, p.width, p.height, r, align, p.threshold);
+            return;
+        }
+        let (gw, gh) = (p.width, p.height);
+        if gw == 0 || gh == 0 || r.w() < 1.0 || r.h() < 1.0 || p.gray.len() < gw * gh {
+            return;
+        }
+        let s = (r.w() / gw as f32).min(r.h() / gh as f32);
+        let (w, h) = (gw as f32 * s, gh as f32 * s);
+        let x0 = match align {
+            -1 => r.x0,
+            1 => r.x1 - w,
+            _ => r.x0 + (r.w() - w) / 2.0,
+        };
+        let y0 = r.y0 + (r.h() - h) / 2.0;
+        let (xs, ys) = self.span(Rect::new(x0, y0, x0 + w, y0 + h));
+        let (nx, ny) = (xs.len(), ys.len());
+        if nx == 0 || ny == 0 {
+            return;
+        }
+        // Mean gray under each dot (0 black .. 1 white). The threshold
+        // shifts the mid-tone: higher prints darker.
+        let shift = (f32::from(p.threshold) - 128.0) / 255.0;
+        let mut v = vec![1.0f32; nx * ny];
+        for (j, y) in ys.clone().enumerate() {
+            let sy0 = (((y as f32 - y0) / s).max(0.0) as usize).min(gh - 1);
+            let sy1 = (((y as f32 + 1.0 - y0) / s).ceil().max(0.0) as usize).clamp(sy0 + 1, gh);
+            for (i, x) in xs.clone().enumerate() {
+                let sx0 = (((x as f32 - x0) / s).max(0.0) as usize).min(gw - 1);
+                let sx1 = (((x as f32 + 1.0 - x0) / s).ceil().max(0.0) as usize).clamp(sx0 + 1, gw);
+                let mut sum = 0u32;
+                for row in sy0..sy1 {
+                    sum += p.gray[row * gw + sx0..row * gw + sx1].iter().map(|&g| u32::from(g)).sum::<u32>();
+                }
+                let n = ((sy1 - sy0) * (sx1 - sx0)) as f32;
+                v[j * nx + i] = (sum as f32 / n / 255.0 - shift).clamp(0.0, 1.0);
+            }
+        }
+        // Floyd–Steinberg, serpentine to avoid diagonal worms.
+        for j in 0..ny {
+            let rev = j % 2 == 1;
+            for k in 0..nx {
+                let i = if rev { nx - 1 - k } else { k };
+                let idx = j * nx + i;
+                let black = v[idx] < 0.5;
+                if black {
+                    self.put(xs.start + i, ys.start + j, 1.0);
+                }
+                let err = v[idx] - if black { 0.0 } else { 1.0 };
+                let dir: isize = if rev { -1 } else { 1 };
+                let mut spread = |di: isize, dj: usize, f: f32| {
+                    let ii = i as isize + di;
+                    if ii >= 0 && (ii as usize) < nx && j + dj < ny {
+                        v[(j + dj) * nx + ii as usize] += err * f;
+                    }
+                };
+                spread(dir, 0, 7.0 / 16.0);
+                spread(-dir, 1, 3.0 / 16.0);
+                spread(0, 1, 5.0 / 16.0);
+                spread(dir, 1, 1.0 / 16.0);
+            }
+        }
+    }
+
     pub fn invert(&mut self) {
         for v in &mut self.ink {
             *v = if *v >= 0.5 { 0.0 } else { 1.0 };

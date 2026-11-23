@@ -5,6 +5,7 @@
 
 mod backend;
 pub mod keyboard;
+mod library;
 mod preview;
 mod render;
 mod sidebar;
@@ -12,6 +13,8 @@ mod style;
 
 use eframe::egui::{self, Color32, ColorImage, RichText, TextureHandle, TextureOptions};
 use katasymbol_core::label::{Label, Picture};
+use library::Library;
+use std::sync::Arc;
 use katasymbol_core::page::{DOTS_PER_MM, HEAD_DOTS};
 use katasymbol_core::text::{FontRef, FontVec};
 use katasymbol_core::{Page, icons};
@@ -30,9 +33,17 @@ const BUILD: &str = match option_env!("KATASYMBOL_BUILD") {
     None => concat!("v", env!("CARGO_PKG_VERSION")),
 };
 
-/// An image the user opened, with its bytes when it cannot be re-read from
-/// disk (web).
-type ImageFile = (PathBuf, Option<Vec<u8>>);
+/// An image the user opened: file name and bytes.
+type ImageFile = (String, Vec<u8>);
+
+/// Where an opened picture goes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Target {
+    /// The label's content (the "Bild" tab).
+    Content,
+    /// The selected icon slot beside the text.
+    Icon,
+}
 
 /// Start the desktop app.
 #[cfg(not(target_arch = "wasm32"))]
@@ -88,8 +99,8 @@ pub struct Design {
     pub family: String,
     pub bold: bool,
     pub italic: bool,
-    pub image: Option<PathBuf>,
-    pub threshold: u8,
+    /// The picture from the library shown in [`Mode::Image`].
+    pub image_id: Option<u32>,
     /// Length follows the content.
     pub auto_length: bool,
 }
@@ -102,8 +113,7 @@ impl Default for Design {
             family: String::new(),
             bold: true,
             italic: false,
-            image: None,
-            threshold: 128,
+            image_id: None,
             auto_length: false,
         }
     }
@@ -137,6 +147,9 @@ impl Design {
 }
 
 pub const MIN_MM: f32 = 10.0;
+/// Settings key of the picture library (apart from the rest, which is
+/// saved more often and stays small).
+const LIBRARY_KEY: &str = "images";
 /// Length of the frame-gallery thumbnails, dots.
 pub const THUMB_LEN: usize = 240;
 pub const MAX_MM: f32 = 200.0;
@@ -185,11 +198,14 @@ pub struct App {
     fonts: Fonts,
     font: Option<((String, bool, bool), FontVec)>,
     icon_font: FontRef<'static>,
-    picture: Option<(PathBuf, Picture)>,
-    /// Bytes of an image opened in the browser (no file system there).
-    image_bytes: Option<(PathBuf, Vec<u8>)>,
+    /// The user's own pictures.
+    pub library: Library,
+    /// `library.rev` the icon textures were drawn at.
+    tex_rev: u64,
+    /// The icon picker shows the user's pictures.
+    pub own_tab: bool,
     pub design: Design,
-    rendered: Option<(Design, Media)>,
+    rendered: Option<(Design, Media, u64)>,
     page: Option<Page>,
     preview: Option<TextureHandle>,
     thumbs: Vec<TextureHandle>,
@@ -201,7 +217,7 @@ pub struct App {
     icon_tex: std::collections::HashMap<char, TextureHandle>,
     pub frame_cat: katasymbol_core::label::Category,
     pub font_filter: String,
-    file_rx: Option<Receiver<Option<ImageFile>>>,
+    file_rx: Option<(Receiver<Option<ImageFile>>, Target)>,
     /// Drag of the length handle: (length at start, px per mm at start, accumulated px).
     drag: Option<(f32, f32, f32)>,
     addr: String,
@@ -265,6 +281,7 @@ impl App {
         } else {
             cc.storage.and_then(|s| eframe::get_value(s, eframe::APP_KEY)).unwrap_or_default()
         };
+        let library: Library = cc.storage.and_then(|s| eframe::get_value(s, LIBRARY_KEY)).unwrap_or_default();
         let mut design = saved.design;
         if !fonts.has(&design.family) {
             design.family = fonts.default_family();
@@ -276,8 +293,9 @@ impl App {
             fonts,
             font: None,
             icon_font: icons::font(),
-            picture: None,
-            image_bytes: None,
+            library,
+            tex_rev: 0,
+            own_tab: [design.label.icon_left, design.label.icon_right].into_iter().flatten().any(|c| icons::custom_id(c).is_some()),
             design,
             rendered: None,
             page: None,
@@ -320,29 +338,6 @@ impl App {
         self.font.is_some()
     }
 
-    fn ensure_picture(&mut self) -> Result<(), String> {
-        match &self.design.image {
-            None => {
-                self.picture = None;
-                Ok(())
-            }
-            Some(p) if self.picture.as_ref().is_some_and(|(q, _)| q == p) => Ok(()),
-            Some(p) => {
-                let pic = match &self.image_bytes {
-                    Some((q, bytes)) if q == p => render::picture_from_bytes(bytes)?,
-                    _ if cfg!(target_arch = "wasm32") => {
-                        // A remembered name without its bytes: ask again.
-                        self.design.image = None;
-                        return Ok(());
-                    }
-                    _ => render::load_picture(p)?,
-                };
-                self.picture = Some((p.clone(), pic));
-                Ok(())
-            }
-        }
-    }
-
     /// The material's label length in mm, if the printer reported one.
     pub fn material_length(&self) -> Option<f32> {
         self.info.as_ref()?.length_mm
@@ -365,10 +360,23 @@ impl App {
     }
 
 
+    /// The label as printed on `media`, with the user's pictures it uses
+    /// as icons.
+    fn print_label(&mut self, media: Media) -> Label {
+        let mut label = self.design.label_for(media);
+        label.custom_icons = [label.icon_left, label.icon_right]
+            .into_iter()
+            .flatten()
+            .filter_map(|ch| icons::custom_id(ch).and_then(|id| self.library.picture(id)).map(|p| (ch, p)))
+            .collect();
+        label
+    }
+
     /// Re-render the page and its preview if the design changed.
     fn update_page(&mut self, ctx: &egui::Context) {
         let media = self.media();
-        if self.rendered.as_ref().is_some_and(|(d, m)| *d == self.design && *m == media) {
+        let rev = self.library.rev;
+        if self.rendered.as_ref().is_some_and(|(d, m, r)| *d == self.design && *m == media && *r == rev) {
             return;
         }
         let result = (|| -> Result<Page, String> {
@@ -378,21 +386,19 @@ impl App {
                     if !self.ensure_font() {
                         return Err(format!("Schrift „{}“ nicht ladbar", self.design.family));
                     }
-                    let picture = if self.design.mode == Mode::Image {
-                        self.ensure_picture()?;
-                        self.picture.as_mut().map(|(_, p)| {
-                            p.threshold = self.design.threshold;
-                            &*p
-                        })
-                    } else {
-                        None
+                    let picture: Option<Arc<Picture>> = match (self.design.mode, self.design.image_id) {
+                        (Mode::Image, Some(id)) => self.library.picture(id),
+                        _ => None,
                     };
-                    let font = &self.font.as_ref().unwrap().1;
+                    let mut label = self.print_label(media);
                     if self.design.auto_length {
-                        let natural = self.design.label_for(media).natural_length(font, &self.icon_font, picture);
+                        let font = &self.font.as_ref().unwrap().1;
+                        let natural = label.natural_length(font, &self.icon_font, picture.as_deref());
                         self.design.set_length_mm((natural as f32 / media.dpmm).ceil());
+                        label = self.print_label(media);
                     }
-                    Ok(self.design.label_for(media).render(font, &self.icon_font, picture))
+                    let font = &self.font.as_ref().unwrap().1;
+                    Ok(label.render(font, &self.icon_font, picture.as_deref()))
                 }
             }
         })();
@@ -413,7 +419,7 @@ impl App {
                 self.message = Some((e, true));
             }
         }
-        self.rendered = Some((self.design.clone(), media));
+        self.rendered = Some((self.design.clone(), media, rev));
     }
 
     /// Frame-gallery thumbnails, re-rendered when the frame settings change.
@@ -443,16 +449,37 @@ impl App {
         &self.thumbs
     }
 
+    /// Width / height of icon `ch` (the user's pictures included).
+    pub fn icon_aspect(&mut self, ch: char) -> f32 {
+        match icons::custom_id(ch) {
+            Some(id) => self.library.picture(id).map_or(1.0, |p| p.width as f32 / p.height.max(1) as f32),
+            None => icons::aspect(ch),
+        }
+    }
+
+    /// The icon's name for tooltips.
+    pub fn icon_name(&self, ch: char) -> String {
+        self.library.icon_name(ch).or_else(|| icons::name(ch)).unwrap_or("Symbol").to_owned()
+    }
+
     /// A white-on-transparent texture of an icon, for tinting in the UI.
     pub fn icon_texture(&mut self, ctx: &egui::Context, ch: char) -> TextureHandle {
+        if self.tex_rev != self.library.rev {
+            self.icon_tex.retain(|c, _| icons::custom_id(*c).is_none());
+            self.tex_rev = self.library.rev;
+        }
         if let Some(t) = self.icon_tex.get(&ch) {
             return t.clone();
         }
-        // Wide pictograms get a wide texture of the same height.
+        // Wide pictograms get a wide texture of the same height (at most 4:1).
         const N: usize = 64;
-        let w = (N as f32 * icons::aspect(ch)).round() as usize;
+        let w = (N as f32 * self.icon_aspect(ch).clamp(0.25, 4.0)).round().max(8.0) as usize;
         let mut c = katasymbol_core::draw::Canvas::new(w, N);
-        icons::draw(&mut c, &self.icon_font, ch, katasymbol_core::draw::Rect::new(2.0, 2.0, w as f32 - 2.0, N as f32 - 2.0));
+        let r = katasymbol_core::draw::Rect::new(2.0, 2.0, w as f32 - 2.0, N as f32 - 2.0);
+        match icons::custom_id(ch).and_then(|id| self.library.picture(id)) {
+            Some(p) => c.picture(&p, r, 0),
+            None => icons::draw(&mut c, &self.icon_font, ch, r),
+        }
         let pixels = (0..w * N).map(|i| Color32::from_white_alpha((c.get(i % w, i / w) * 255.0) as u8)).collect();
         let img = ColorImage { size: [w, N], source_size: egui::vec2(w as f32, N as f32), pixels };
         let t = ctx.load_texture(format!("icon-{:x}", ch as u32), img, TextureOptions::LINEAR);
@@ -460,17 +487,16 @@ impl App {
         t
     }
 
-    pub fn pick_image(&mut self, ctx: &egui::Context) {
+    /// Ask for a picture file; it lands in the library and goes to `target`.
+    pub fn pick_image(&mut self, ctx: &egui::Context, target: Target) {
         let (tx, rx) = std::sync::mpsc::channel::<Option<ImageFile>>();
-        let dialog = rfd::AsyncFileDialog::new().set_title("Bild wählen").add_filter("Bilder", &["png", "jpg", "jpeg"]);
+        let dialog = rfd::AsyncFileDialog::new()
+            .set_title("Bild wählen")
+            .add_filter("Bilder", &["png", "jpg", "jpeg", "gif", "bmp", "webp"]);
         let ctx = ctx.clone();
         let task = async move {
             let file = match dialog.pick_file().await {
-                Some(f) if cfg!(target_arch = "wasm32") => Some((PathBuf::from(f.file_name()), Some(f.read().await))),
-                #[cfg(not(target_arch = "wasm32"))]
-                Some(f) => Some((f.path().to_path_buf(), None)),
-                #[cfg(target_arch = "wasm32")]
-                Some(_) => None,
+                Some(f) => Some((f.file_name(), f.read().await)),
                 None => None,
             };
             let _ = tx.send(file);
@@ -480,38 +506,80 @@ impl App {
         wasm_bindgen_futures::spawn_local(task);
         #[cfg(not(target_arch = "wasm32"))]
         std::thread::spawn(move || pollster::block_on(task));
-        self.file_rx = Some(rx);
+        self.file_rx = Some((rx, target));
     }
 
-    fn open_image(&mut self, (path, bytes): ImageFile) {
-        if let Some(b) = bytes {
-            self.image_bytes = Some((path.clone(), b));
+    fn open_image(&mut self, (name, bytes): ImageFile, target: Target) {
+        let added = render::picture_from_bytes(&bytes).and_then(|pic| self.library.add(&name, &pic));
+        match added {
+            Ok(id) => {
+                self.use_image(id, target);
+                self.message = Some((format!("„{name}“ in „Eigene Bilder“ übernommen."), false));
+            }
+            Err(e) => self.message = Some((format!("{name}: {e}"), true)),
         }
-        self.picture = None;
-        self.design.image = Some(path);
-        self.design.mode = Mode::Image;
-        self.rendered = None;
+    }
+
+    /// Put library picture `id` to use.
+    pub fn use_image(&mut self, id: u32, target: Target) {
+        match target {
+            Target::Content => {
+                self.design.image_id = Some(id);
+                self.design.mode = Mode::Image;
+            }
+            Target::Icon => {
+                let ch = Some(icons::custom(id));
+                if self.slot == Slot::Left { self.design.label.icon_left = ch } else { self.design.label.icon_right = ch }
+                self.own_tab = true;
+            }
+        }
+    }
+
+    /// Delete library picture `id` and take it out of the design.
+    pub fn delete_image(&mut self, id: u32) {
+        let ch = Some(icons::custom(id));
+        let l = &mut self.design.label;
+        if l.icon_left == ch {
+            l.icon_left = None;
+        }
+        if l.icon_right == ch {
+            l.icon_right = None;
+        }
+        if self.design.image_id == Some(id) {
+            self.design.image_id = None;
+        }
+        self.library.remove(id);
     }
 
     fn poll(&mut self, ctx: &egui::Context) {
-        if let Some(rx) = &self.file_rx
+        if let Some((rx, target)) = &self.file_rx
             && let Ok(file) = rx.try_recv()
         {
+            let target = *target;
             self.file_rx = None;
             if let Some(f) = file {
-                self.open_image(f);
+                self.open_image(f, target);
             }
         }
-        // Files dropped onto the window (native: a path; web: the bytes).
-        let dropped = ctx.input(|i| {
-            i.raw.dropped_files.iter().find_map(|f| match (&f.path, &f.bytes) {
-                (Some(p), _) => Some((p.clone(), None)),
-                (None, Some(b)) => Some((PathBuf::from(&f.name), Some(b.to_vec()))),
-                _ => None,
-            })
+        // Files dropped onto the window (native: a path; web: the bytes):
+        // the content in the "Bild" tab, else an icon.
+        let dropped: Vec<ImageFile> = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .filter_map(|f| match (&f.path, &f.bytes) {
+                    (Some(p), _) => {
+                        let name = p.file_name().map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into_owned());
+                        std::fs::read(p).ok().map(|b| (name, b))
+                    }
+                    (None, Some(b)) => Some((f.name.clone(), b.to_vec())),
+                    _ => None,
+                })
+                .collect()
         });
-        if let Some(f) = dropped {
-            self.open_image(f);
+        let target = if self.design.mode == Mode::Image { Target::Content } else { Target::Icon };
+        for f in dropped {
+            self.open_image(f, target);
         }
         while let Ok(ev) = self.worker.rx.try_recv() {
             match ev {
@@ -925,7 +993,7 @@ impl eframe::App for App {
         }
 
         // Re-render right away if a control changed the design this frame.
-        if self.rendered.as_ref().is_none_or(|(d, _)| *d != self.design) {
+        if self.rendered.as_ref().is_none_or(|(d, _, _)| *d != self.design) {
             ctx.request_repaint();
         }
         keyboard::end_frame(ctx);
@@ -946,5 +1014,6 @@ impl eframe::App for App {
             brother_chain: self.brother_chain,
         };
         eframe::set_value(storage, eframe::APP_KEY, &saved);
+        eframe::set_value(storage, LIBRARY_KEY, &self.library);
     }
 }

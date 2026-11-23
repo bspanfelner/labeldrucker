@@ -2,7 +2,6 @@
 
 use katasymbol_core::label::Picture;
 use katasymbol_core::text::{self, FontVec, VariableFont};
-use std::path::Path;
 
 /// System fonts, by family name.
 pub struct Fonts {
@@ -77,32 +76,62 @@ const BUNDLED: &[&[u8]] = &[
 #[cfg(not(target_arch = "wasm32"))]
 const BUNDLED: &[&[u8]] = &[];
 
-/// Load an image file as grayscale (see [`picture_from_bytes`]).
-#[cfg(not(target_arch = "wasm32"))]
-pub fn load_picture(path: &Path) -> Result<Picture, String> {
-    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    picture_from_bytes(&bytes).map_err(|e| format!("{}: {e}", path.display()))
-}
+/// Longest sides a picture is kept at: plenty for the 96–128 dot heads.
+const MAX_W: u32 = 480;
+const MAX_H: u32 = 240;
 
-#[cfg(target_arch = "wasm32")]
-pub fn load_picture(path: &Path) -> Result<Picture, String> {
-    Err(format!("{}: bitte erneut öffnen", path.display()))
-}
-
-/// Decode an image as grayscale, downscaled to a sensible size for a
-/// 96-dot head. Transparent areas count as white.
+/// Decode an image as grayscale (transparent areas count as white), trim
+/// the blank border and downscale it. Pictures with many mid-grays
+/// (photos, renderings) default to dithering, drawings to the threshold.
 pub fn picture_from_bytes(bytes: &[u8]) -> Result<Picture, String> {
-    let img = image::load_from_memory(bytes).map_err(|e| e.to_string())?;
-    let max_h = 384;
-    let img = if img.height() > max_h { img.resize(u32::MAX, max_h, image::imageops::FilterType::Triangle) } else { img };
+    let img = image::load_from_memory(bytes).map_err(|e| format!("kein lesbares Bild ({e})"))?;
     let rgba = img.to_rgba8();
-    let gray = rgba
-        .pixels()
-        .map(|p| {
-            let [r, g, b, a] = p.0.map(u32::from);
-            let l = (r * 299 + g * 587 + b * 114) / 1000;
-            (255 - (255 - l) * a / 255) as u8
-        })
-        .collect();
-    Ok(Picture { width: rgba.width() as usize, height: rgba.height() as usize, gray, threshold: 128 })
+    let (w, h) = rgba.dimensions();
+    let mut gray = image::GrayImage::new(w, h);
+    for (x, y, p) in rgba.enumerate_pixels() {
+        let [r, g, b, a] = p.0.map(u32::from);
+        let l = (r * 299 + g * 587 + b * 114) / 1000;
+        gray.put_pixel(x, y, image::Luma([(255 - (255 - l) * a / 255) as u8]));
+    }
+    // Trim rows and columns that are (nearly) white.
+    let ink = |x: u32, y: u32| gray.get_pixel(x, y).0[0] < 245;
+    let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0, 0);
+    for y in 0..h {
+        for x in 0..w {
+            if ink(x, y) {
+                x0 = x0.min(x);
+                y0 = y0.min(y);
+                x1 = x1.max(x + 1);
+                y1 = y1.max(y + 1);
+            }
+        }
+    }
+    if x1 <= x0 || y1 <= y0 {
+        return Err("das Bild ist leer (nur Weiß)".into());
+    }
+    let mut gray = image::imageops::crop_imm(&gray, x0, y0, x1 - x0, y1 - y0).to_image();
+    let (w, h) = gray.dimensions();
+    let s = (MAX_W as f32 / w as f32).min(MAX_H as f32 / h as f32);
+    if s < 1.0 {
+        let (nw, nh) = (((w as f32 * s).round() as u32).max(1), ((h as f32 * s).round() as u32).max(1));
+        gray = image::imageops::resize(&gray, nw, nh, image::imageops::FilterType::Triangle);
+    }
+    let (w, h) = gray.dimensions();
+    let mids = gray.pixels().filter(|p| (40..=215).contains(&p.0[0])).count();
+    let dither = mids * 4 > (w * h) as usize;
+    Ok(Picture { width: w as usize, height: h as usize, gray: gray.into_raw(), threshold: 128, dither })
+}
+
+/// A picture's grays as PNG (for keeping it in the settings).
+pub fn encode_gray_png(p: &Picture) -> Result<Vec<u8>, String> {
+    let img = image::GrayImage::from_raw(p.width as u32, p.height as u32, p.gray.clone()).ok_or("Bildgröße passt nicht")?;
+    let mut out = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut out, image::ImageFormat::Png).map_err(|e| e.to_string())?;
+    Ok(out.into_inner())
+}
+
+pub fn decode_gray_png(bytes: &[u8]) -> Result<Picture, String> {
+    let img = image::load_from_memory_with_format(bytes, image::ImageFormat::Png).map_err(|e| e.to_string())?.to_luma8();
+    let (w, h) = img.dimensions();
+    Ok(Picture { width: w as usize, height: h as usize, gray: img.into_raw(), threshold: 128, dither: false })
 }

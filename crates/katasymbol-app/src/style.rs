@@ -28,7 +28,6 @@ pub const I_MINUS: &str = "\u{f068}";
 pub const I_PLUS: &str = "\u{f067}";
 pub const I_ADJUST: &str = "\u{f042}";
 pub const I_COPY: &str = "\u{f0c5}";
-pub const I_FOLDER: &str = "\u{f07c}";
 pub const I_TIMES: &str = "\u{f00d}";
 pub const I_ARROWS_H: &str = "\u{f07e}";
 pub const I_UNDO: &str = "\u{f0e2}";
