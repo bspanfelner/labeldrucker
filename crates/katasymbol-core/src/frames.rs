@@ -18,11 +18,12 @@ pub enum Category {
     Birthday,
     Christmas,
     Storage,
+    Nature,
 }
 
 impl Category {
-    pub const ALL: [Category; 6] =
-        [Self::Classic, Self::Decorative, Self::Work, Self::Birthday, Self::Christmas, Self::Storage];
+    pub const ALL: [Category; 7] =
+        [Self::Classic, Self::Decorative, Self::Work, Self::Birthday, Self::Christmas, Self::Storage, Self::Nature];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -32,6 +33,7 @@ impl Category {
             Self::Birthday => "Geburtstag",
             Self::Christmas => "Weihnachten",
             Self::Storage => "Aufbewahrung",
+            Self::Nature => "Natur",
         }
     }
 }
@@ -75,6 +77,11 @@ styles! {
     Ticket "Ticket" Classic,
     Wave "Welle" Classic,
     Shadow "Schatten" Classic,
+    Triple "Dreifach" Classic,
+    Hexagon "Sechseck" Classic,
+    Arrow "Pfeil" Classic,
+    Bars "Balken" Classic,
+    Vintage "Vintage" Classic,
 
     Scallop "Bogenkante" Decorative,
     Zigzag "Zickzack" Decorative,
@@ -87,6 +94,9 @@ styles! {
     Film "Filmstreifen" Decorative,
     Hearts "Herzen" Decorative,
     Stars "Sterne" Decorative,
+    Diamonds "Rauten" Decorative,
+    DotRow "Punktreihe" Decorative,
+    Sparkle "Glitzer" Decorative,
 
     Hazard "Warnband" Work,
     Nameplate "Typenschild" Work,
@@ -94,31 +104,45 @@ styles! {
     HeaderBar "Kopfbalken" Work,
     FolderTab "Ordnerreiter" Work,
     Circuit "Platine" Work,
+    Warning "Warnhinweis" Work,
+    Barcode "Strichcode" Work,
 
     Bunting "Wimpelkette" Birthday,
     Confetti "Konfetti" Birthday,
     Balloons "Luftballons" Birthday,
     Party "Party" Birthday,
     Candles "Kerzen" Birthday,
+    Streamers "Luftschlangen" Birthday,
+    Crown "Krone" Birthday,
 
     CandyCane "Zuckerstange" Christmas,
     Snowflakes "Schneeflocken" Christmas,
     FirTrees "Tannenwald" Christmas,
     FairyLights "Lichterkette" Christmas,
     GiftRibbon "Geschenkband" Christmas,
+    Baubles "Christbaumkugeln" Christmas,
+    Bells "Glocken" Christmas,
 
     Crate "Holzkiste" Storage,
     TapeCorners "Klebestreifen" Storage,
     Holder "Schubladenhalter" Storage,
     Gingham "Vorratsglas" Storage,
     Carton "Karton" Storage,
+    Lid "Glasdeckel" Storage,
+    WriteField "Schreibfeld" Storage,
+    Cutlery "Besteck" Storage,
+
+    Flowers "Blumen" Nature,
+    Leaves "Blätter" Nature,
+    Sea "Meer" Nature,
+    Paws "Pfoten" Nature,
 }
 
 impl FrameStyle {
     /// Whether the corner radius setting applies, and what it is called.
     pub fn radius_name(self) -> Option<&'static str> {
         match self {
-            Self::Line | Self::Double | Self::ThickThin | Self::Dashed | Self::Dotted | Self::Shadow | Self::Stitched => {
+            Self::Line | Self::Double | Self::ThickThin | Self::Dashed | Self::Dotted | Self::Shadow | Self::Stitched | Self::Triple => {
                 Some("Eckenradius")
             }
             Self::Chamfer => Some("Schräge"),
@@ -782,6 +806,266 @@ impl Frame {
                 c.fill_rect(Rect::new(tx + zone * 0.35, b.y0, tx + zone * 0.35 + thin, b.y1), 1.0);
                 Rect::new(tx + zone * 0.35 + thin + pad, b.y0 + t + pad, x - thin - pad, b.y1 - t - pad)
             }
+
+            // ------------------------------------------------- more classic
+            FrameStyle::Triple => {
+                let (w, g) = (thin, (t * 0.8).max(2.0));
+                for k in 0..3 {
+                    let d = k as f32 * (w + g);
+                    ring(c, b.inset(d, d), (r - d).max(0.0), w);
+                }
+                content(3.0 * w + 2.0 * g, corner_room(r))
+            }
+            FrameStyle::Hexagon | FrameStyle::Arrow => {
+                let n = (b.h() * 0.38).min(b.w() / 4.0);
+                let arrow = self.style == FrameStyle::Arrow;
+                let shape = |q: Rect, n: f32| -> Vec<P> {
+                    let ym = (q.y0 + q.y1) / 2.0;
+                    let left = if arrow { q.x0 + n * 0.5 } else { q.x0 };
+                    let (tl, bl) = if arrow { (q.x0, q.x0) } else { (q.x0 + n, q.x0 + n) };
+                    vec![(tl, q.y0), (q.x1 - n, q.y0), (q.x1, ym), (q.x1 - n, q.y1), (bl, q.y1), (left, ym)]
+                };
+                // Keep the slanted edges parallel: the inner shape is lower by 2t.
+                let inner_n = n * (b.h() - 2.0 * t) / b.h();
+                c.ring(&shape(b, n), &shape(b.inset(t * 1.6, t), inner_n));
+                let lx = if arrow { n * 0.5 } else { n * 0.6 };
+                Rect::new(b.x0 + lx + t + pad, b.y0 + t + pad, b.x1 - n * 0.6 - t - pad, b.y1 - t - pad)
+            }
+            FrameStyle::Bars => {
+                let h = (t * 1.6).max(4.0);
+                for (y0, y1) in [(b.y0, b.y0 + h), (b.y1 - h, b.y1)] {
+                    c.fill_rect(Rect::new(b.x0, y0, b.x1, y1), 1.0);
+                }
+                c.fill_rect(Rect::new(b.x0, b.y0 + h + 2.0, b.x1, b.y0 + h + 2.0 + thin), 1.0);
+                c.fill_rect(Rect::new(b.x0, b.y1 - h - 2.0 - thin, b.x1, b.y1 - h - 2.0), 1.0);
+                Rect::new(b.x0 + pad, b.y0 + h + 2.0 + thin + pad, b.x1 - pad, b.y1 - h - 2.0 - thin - pad)
+            }
+            FrameStyle::Vintage => {
+                let k = (b.h() * 0.18).clamp(6.0, 14.0);
+                c.ring(&concave(b, k), &concave(b.inset(t, t), k));
+                c.stroke(&concave(b.inset(t + 3.0, t + 3.0), k), true, 1.0, Pattern::Solid);
+                b.inset(t + 4.0 + pad + k * 0.3, t + 4.0 + pad)
+            }
+
+            // --------------------------------------------- more decorative
+            FrameStyle::Diamonds => {
+                for (y, phase) in [(b.y0 + band / 2.0, 0usize), (b.y1 - band / 2.0, 1)] {
+                    for (i, x) in spread(b.x0, b.x1, band * 1.2).into_iter().enumerate() {
+                        let d = regular((x, y), band * 0.45, 4, 0.0);
+                        if (i + phase) % 2 == 0 {
+                            c.fill(&d, 1.0);
+                        } else {
+                            c.stroke(&d, true, 1.2, Pattern::Solid);
+                        }
+                    }
+                }
+                Rect::new(b.x0 + pad, b.y0 + band + pad, b.x1 - pad, b.y1 - band - pad)
+            }
+            FrameStyle::DotRow => {
+                let d = (b.h() * 0.05).clamp(1.5, 3.0);
+                let step = d * 3.2;
+                for y in [b.y0 + d, b.y1 - d] {
+                    for x in spread(b.x0 + d, b.x1 - d, step) {
+                        c.disc((x, y), d, 1.0);
+                    }
+                }
+                for x in [b.x0 + d, b.x1 - d] {
+                    for y in spread(b.y0 + d, b.y1 - d, step) {
+                        c.disc((x, y), d, 1.0);
+                    }
+                }
+                b.inset(2.0 * d + pad + 2.0, 2.0 * d + pad)
+            }
+            FrameStyle::Sparkle => {
+                let side = band * 1.6;
+                let mut rng = Rng(0x9117_7e12);
+                let zones = [
+                    Rect::new(b.x0, b.y0, b.x1, b.y0 + band),
+                    Rect::new(b.x0, b.y1 - band, b.x1, b.y1),
+                    Rect::new(b.x0, b.y0, b.x0 + side, b.y1),
+                    Rect::new(b.x1 - side, b.y0, b.x1, b.y1),
+                ];
+                for z in zones {
+                    let n = (z.w() * z.h() / 120.0) as usize;
+                    let z = z.inset(5.5, 5.5);
+                    for _ in 0..n {
+                        let p = (z.x0 + rng.next() * z.w(), z.y0 + rng.next() * z.h());
+                        let big = 3.0 + rng.next() * 2.5;
+                        if rng.next() > 0.3 {
+                            c.fill(&star(p, big, big * 0.3, 4), 1.0);
+                        } else {
+                            c.disc(p, 1.0, 1.0);
+                        }
+                    }
+                }
+                Rect::new(b.x0 + side + pad * 0.5, b.y0 + band + pad * 0.5, b.x1 - side - pad * 0.5, b.y1 - band - pad * 0.5)
+            }
+
+            // --------------------------------------------------- more work
+            FrameStyle::Warning => {
+                ring(c, b, r.min(4.0), t);
+                let g = (b.h() - 2.0 * t) * 0.7;
+                let zone = g + 6.0;
+                let ym = b.y0 + b.h() / 2.0;
+                glyph(c, icons, '\u{f071}', (b.x0 + t + zone / 2.0, ym), g);
+                let x = b.x0 + t + zone;
+                c.fill_rect(Rect::new(x, b.y0, x + thin, b.y1), 1.0);
+                Rect::new(x + thin + pad, b.y0 + t + pad, b.x1 - t - pad, b.y1 - t - pad)
+            }
+            FrameStyle::Barcode => {
+                ring(c, b, 0.0, thin);
+                let zone = (b.h() * 0.45).clamp(20.0, 40.0);
+                let mut rng = Rng(0xba2c_0de5);
+                let (y0, y1) = (b.y0 + thin + 3.0, b.y1 - thin - 3.0);
+                for (x0, x1) in [(b.x0 + thin + 3.0, b.x0 + thin + 3.0 + zone), (b.x1 - thin - 3.0 - zone, b.x1 - thin - 3.0)] {
+                    // Guard bars, then bars and gaps of 1–3 dots.
+                    c.fill_rect(Rect::new(x0, y0, x0 + 1.0, y1), 1.0);
+                    c.fill_rect(Rect::new(x1 - 1.0, y0, x1, y1), 1.0);
+                    let mut x = x0 + 3.0;
+                    while x < x1 - 3.0 {
+                        let w = 1.0 + (rng.next() * 3.0).floor();
+                        c.fill_rect(Rect::new(x, y0, (x + w).min(x1 - 3.0), y1), 1.0);
+                        x += w + 1.0 + (rng.next() * 2.0).floor();
+                    }
+                }
+                Rect::new(b.x0 + thin + 5.0 + zone + pad, b.y0 + thin + pad, b.x1 - thin - 5.0 - zone - pad, b.y1 - thin - pad)
+            }
+
+            // ----------------------------------------------- more birthday
+            FrameStyle::Streamers => {
+                let zone = (b.h() * 0.35).clamp(14.0, 30.0);
+                for (x0, s) in [(b.x0, 1.0f32), (b.x1, -1.0)] {
+                    for k in 0..3 {
+                        let xc = x0 + s * (4.0 + k as f32 * zone / 3.2);
+                        let phase = k as f32 * 1.7;
+                        let pts: Vec<P> = (0..=40)
+                            .map(|i| {
+                                let y = b.y0 + 2.0 + (b.h() - 4.0) * i as f32 / 40.0;
+                                (xc + 2.5 * (y / 6.0 + phase).sin(), y)
+                            })
+                            .collect();
+                        c.stroke(&pts, false, if k == 1 { 2.2 } else { 1.4 }, Pattern::Solid);
+                    }
+                }
+                Rect::new(b.x0 + zone + pad, b.y0 + pad, b.x1 - zone - pad, b.y1 - pad)
+            }
+            FrameStyle::Crown => {
+                ring(c, b, r.min(6.0), thin);
+                let h = (b.h() * 0.5).min(40.0);
+                let w = h * 1.2;
+                let ym = b.y0 + b.h() / 2.0;
+                for xc in [b.x0 + thin + 4.0 + w / 2.0, b.x1 - thin - 4.0 - w / 2.0] {
+                    let (x0, x1, y0, y1) = (xc - w / 2.0, xc + w / 2.0, ym - h / 2.0, ym + h / 2.0);
+                    let tip = y0 + h * 0.25;
+                    c.fill(&[(x0, y1), (x0, tip), (x0 + w * 0.27, y0 + h * 0.55), (xc, y0), (x1 - w * 0.27, y0 + h * 0.55), (x1, tip), (x1, y1)], 1.0);
+                    c.fill_rect(Rect::new(x0, y1 - h * 0.22, x1, y1 - h * 0.14), 0.0);
+                    for p in [(x0, tip), (xc, y0), (x1, tip)] {
+                        c.disc(p, h * 0.08, 1.0);
+                    }
+                }
+                b.inset(thin + 6.0 + w + pad, thin + pad)
+            }
+
+            // ---------------------------------------------- more christmas
+            FrameStyle::Baubles => {
+                c.fill_rect(Rect::new(b.x0, b.y0, b.x1, b.y0 + 1.2), 1.0);
+                let rb = (b.h() * 0.08).clamp(3.5, 7.0);
+                let mut rng = Rng(0xba0b_1e55);
+                for (i, x) in spread(b.x0 + rb, b.x1 - rb, rb * 3.6).into_iter().enumerate() {
+                    let len = rb * (0.3 + rng.next() * 0.9);
+                    let cy = b.y0 + 1.2 + len + rb * 1.6;
+                    c.line((x, b.y0 + 1.0), (x, cy - rb), 1.0, 1.0);
+                    c.fill_rect(Rect::new(x - rb * 0.35, cy - rb * 1.5, x + rb * 0.35, cy - rb + 0.5), 1.0);
+                    if i % 2 == 0 {
+                        c.disc((x, cy), rb, 1.0);
+                        c.disc((x - rb * 0.35, cy - rb * 0.35), rb * 0.22, 0.0);
+                    } else {
+                        c.stroke(&ellipse((x, cy), rb, rb), true, 1.2, Pattern::Solid);
+                        c.line((x - rb, cy), (x + rb, cy), 1.0, 1.0);
+                    }
+                }
+                c.fill_rect(Rect::new(b.x0 + 4.0, b.y1 - thin, b.x1 - 4.0, b.y1), 1.0);
+                Rect::new(b.x0 + pad, b.y0 + 1.2 + 3.8 * rb + pad * 0.5, b.x1 - pad, b.y1 - thin - pad)
+            }
+            FrameStyle::Bells | FrameStyle::Leaves | FrameStyle::Paws => {
+                let chars: &[char] = match self.style {
+                    FrameStyle::Bells => &['\u{f0f3}', '\u{f005}'],
+                    FrameStyle::Leaves => &['\u{f06c}'],
+                    _ => &['\u{f1b0}'],
+                };
+                motif_bands(c, icons, b, band, chars, true);
+                for y in [b.y0 + band + 1.5, b.y1 - band - 1.5] {
+                    c.fill_rect(Rect::new(b.x0, y - 0.5, b.x1, y + 0.5), 1.0);
+                }
+                Rect::new(b.x0 + pad, b.y0 + band + 2.0 + pad, b.x1 - pad, b.y1 - band - 2.0 - pad)
+            }
+
+            // ------------------------------------------------ more storage
+            FrameStyle::Lid => {
+                let h = band;
+                c.fill(&rounded_rect(Rect::new(b.x0, b.y0, b.x1, b.y0 + h), 3.0), 1.0);
+                let mut x = b.x0 + 3.0;
+                while x < b.x1 - 3.0 {
+                    c.fill_rect(Rect::new(x, b.y0 + 2.0, x + 1.0, b.y0 + h - 2.0), 0.0);
+                    x += 4.0;
+                }
+                let body = Rect::new(b.x0 + 2.0, b.y0 + h + 1.0, b.x1 - 2.0, b.y1);
+                ring(c, body, 8.0f32.min(body.h() / 2.0), thin);
+                Rect::new(body.x0 + thin + pad + 2.0, body.y0 + thin + pad * 0.5, body.x1 - thin - pad - 2.0, body.y1 - thin - pad * 0.5)
+            }
+            FrameStyle::WriteField => {
+                ring(c, b, r.min(6.0), t);
+                let zone = (b.w() * 0.3).clamp(30.0, 120.0);
+                let x = b.x1 - t - zone;
+                c.fill_rect(Rect::new(x - thin, b.y0, x, b.y1), 1.0);
+                let h = b.h() - 2.0 * t;
+                for k in 1..=2 {
+                    let y = b.y0 + t + h * k as f32 / 3.0 + 2.0;
+                    c.stroke(&[(x + 4.0, y), (b.x1 - t - 4.0, y)], false, 1.0, Pattern::Dots { spacing: 3.0 });
+                }
+                Rect::new(b.x0 + t + pad, b.y0 + t + pad, x - thin - pad, b.y1 - t - pad)
+            }
+            FrameStyle::Cutlery => {
+                ring(c, b, r.min(8.0), thin);
+                let g = (b.h() - 2.0 * thin) * 0.62;
+                let ym = b.y0 + b.h() / 2.0;
+                glyph(c, icons, '\u{f0f5}', (b.x0 + thin + 3.0 + g / 2.0, ym), g);
+                glyph(c, icons, '\u{f0f5}', (b.x1 - thin - 3.0 - g / 2.0, ym), g);
+                b.inset(thin + 3.0 + g + pad, thin + pad)
+            }
+
+            // -------------------------------------------------------- nature
+            FrameStyle::Flowers => {
+                for (y, phase) in [(b.y0 + band / 2.0, 0usize), (b.y1 - band / 2.0, 1)] {
+                    for (i, x) in spread(b.x0, b.x1, band * 1.4).into_iter().enumerate() {
+                        if (i + phase) % 2 == 0 {
+                            flower(c, (x, y), band * 0.5);
+                        } else {
+                            c.disc((x, y), band * 0.12, 1.0);
+                        }
+                    }
+                }
+                Rect::new(b.x0 + pad, b.y0 + band + pad, b.x1 - pad, b.y1 - band - pad)
+            }
+            FrameStyle::Sea => {
+                for (y0, s) in [(b.y1 - 2.5, -1.0f32), (b.y0 + 2.5, 1.0)] {
+                    for k in 0..2 {
+                        let y = y0 + s * k as f32 * 4.0;
+                        let pts: Vec<P> = (0..=120)
+                            .map(|i| {
+                                let x = b.x0 + b.w() * i as f32 / 120.0;
+                                (x, y + 1.5 * (x / 7.0 + k as f32 * 1.5).sin())
+                            })
+                            .collect();
+                        c.stroke(&pts, false, 1.4, Pattern::Solid);
+                    }
+                }
+                let g = b.h() * 0.38;
+                let ym = b.y0 + b.h() / 2.0;
+                glyph(c, icons, '\u{f13d}', (b.x0 + 3.0 + g / 2.0, ym), g);
+                glyph(c, icons, '\u{f13d}', (b.x1 - 3.0 - g / 2.0, ym), g);
+                Rect::new(b.x0 + g + 6.0 + pad, b.y0 + 10.0 + pad * 0.5, b.x1 - g - 6.0 - pad, b.y1 - 10.0 - pad * 0.5)
+            }
         }
     }
 }
@@ -868,4 +1152,27 @@ fn stepped(r: Rect, k: f32) -> Vec<P> {
 fn fishtail(r: Rect, n: f32) -> Vec<P> {
     let ym = (r.y0 + r.y1) / 2.0;
     vec![(r.x0, r.y0), (r.x1, r.y0), (r.x1 - n, ym), (r.x1, r.y1), (r.x0, r.y1), (r.x0 + n, ym)]
+}
+
+/// A rectangle whose corners are cut by inward quarter circles of radius `k`.
+fn concave(q: Rect, k: f32) -> Vec<P> {
+    use std::f32::consts::{FRAC_PI_2, PI};
+    let arc = |cx: f32, cy: f32, a0: f32, a1: f32| -> Vec<P> {
+        (0..=8).map(|i| a0 + (a1 - a0) * i as f32 / 8.0).map(|a| (cx + k * a.cos(), cy + k * a.sin())).collect()
+    };
+    let mut v = arc(q.x0, q.y0, FRAC_PI_2, 0.0);
+    v.extend(arc(q.x1, q.y0, PI, FRAC_PI_2));
+    v.extend(arc(q.x1, q.y1, 1.5 * PI, PI));
+    v.extend(arc(q.x0, q.y1, 2.0 * PI, 1.5 * PI));
+    v
+}
+
+/// A five-petal flower of radius `r` at `p`.
+fn flower(c: &mut Canvas, p: P, r: f32) {
+    for k in 0..5 {
+        let a = k as f32 * std::f32::consts::TAU / 5.0 - std::f32::consts::FRAC_PI_2;
+        c.disc((p.0 + r * 0.55 * a.cos(), p.1 + r * 0.55 * a.sin()), r * 0.45, 1.0);
+    }
+    c.disc(p, r * 0.32, 0.0);
+    c.disc(p, r * 0.14, 1.0);
 }

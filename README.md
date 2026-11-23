@@ -97,13 +97,16 @@ cargo run --release -p katasymbol-app
 
 Click *Suchen* (desktop) or *Verbinden* (web) to find the printer; the app
 connects on demand and reconnects after the printer has powered off. Labels are
-text (any system font — bundled DejaVu/Liberation on the web — bold/italic,
-alignment, auto-fit) or an image (open or drag a PNG/JPEG), with up to two
-pictograms (~250 Font Awesome icons plus hand-drawn screws, threads, drives, nuts
-and fixings) and one of 45 frame styles in six categories (classic, decorative,
-work, birthday, Christmas, storage). Length: −/+, presets, the loaded label's
-length, *Automatisch* (fits the content), or drag the handle on the label's end;
-a blank *Schnittrand* (default 2 mm) keeps the print away from the cut edges.
+text (any system font plus 19 bundled ones: condensed, rounded, slab, typewriter,
+stencil, script; the web app fetches those on first use) or a picture, with up to
+two pictograms and one of 66 frame styles in seven categories (classic,
+decorative, work, birthday, Christmas, storage, nature). Pictograms: ~370 Font
+Awesome icons, hand-drawn screws, threads, drives, nuts and fixings, and the
+user's own pictures. Pictures opened (or dragged in) go to *Eigene Bilder*, are
+kept with the settings (in the browser too) and print thresholded (drawings) or
+dithered (photos). Length: −/+, presets, the loaded label's length,
+*Automatisch* (fits the content), or drag the handle on the label's end; a blank
+*Schnittrand* (default 2 mm) keeps the print away from the cut edges.
 Design, printer, density and copies are remembered. Narrow windows (phones) get
 a single-column layout.
 
@@ -132,6 +135,8 @@ GATT services never show up; hence the raw L2CAP socket instead of `bluer`/`btle
   `crates/katasymbol-core/assets/`.
 - Web fonts: DejaVu Sans (Bitstream Vera license) and Liberation (SIL OFL 1.1), bundled
   in `crates/katasymbol-app/assets/fonts/` (see `LICENSES.txt`).
+- Extra fonts from [google/fonts](https://github.com/google/fonts) (SIL OFL 1.1 or
+  Apache 2.0), in `crates/katasymbol-app/assets/fonts/extra/` with their licences.
 
 - Shared Supvan framing and command set: [heeen/supvan-cups](https://github.com/heeen/supvan-cups)
   (MIT, © 2026 Florian Hänel).
