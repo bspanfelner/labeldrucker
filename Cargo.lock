@@ -1878,6 +1878,7 @@ dependencies = [
  "eframe",
  "fontdb",
  "image",
+ "js-sys",
  "katasymbol-btle",
  "katasymbol-core",
  "katasymbol-linux",

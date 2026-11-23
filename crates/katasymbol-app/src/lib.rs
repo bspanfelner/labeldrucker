@@ -196,6 +196,11 @@ impl Media {
 pub struct App {
     worker: Worker,
     fonts: Fonts,
+    /// Extra font files on their way (browser), and those that failed.
+    fetching: std::collections::HashSet<&'static str>,
+    font_failed: std::collections::HashSet<&'static str>,
+    font_tx: std::sync::mpsc::Sender<(&'static str, Result<Vec<u8>, String>)>,
+    font_rx: Receiver<(&'static str, Result<Vec<u8>, String>)>,
     font: Option<((String, bool, bool), FontVec)>,
     icon_font: FontRef<'static>,
     /// The user's own pictures.
@@ -288,9 +293,14 @@ impl App {
         }
         let frame_cat = design.label.frame.style.category();
         let addr = if BROWSER_CHOOSER { String::new() } else { std::env::var("KATASYMBOL_ADDR").ok().unwrap_or(saved.addr) };
+        let (font_tx, font_rx) = std::sync::mpsc::channel();
         Self {
             worker,
             fonts,
+            fetching: Default::default(),
+            font_failed: Default::default(),
+            font_tx,
+            font_rx,
             font: None,
             icon_font: icons::font(),
             library,
@@ -378,6 +388,17 @@ impl App {
         let rev = self.library.rev;
         if self.rendered.as_ref().is_some_and(|(d, m, r)| *d == self.design && *m == media && *r == rev) {
             return;
+        }
+        // An extra font in the browser: fetch it first, keep the old page meanwhile.
+        if self.design.mode != Mode::Test {
+            let missing: Vec<&'static str> =
+                self.fonts.missing(&self.design.family).into_iter().filter(|f| !self.font_failed.contains(f)).collect();
+            if !missing.is_empty() {
+                let family = self.design.family.clone();
+                self.fetch_fonts(ctx, missing);
+                self.message = Some((format!("Lade Schrift „{family}“ …"), false));
+                return;
+            }
         }
         let result = (|| -> Result<Page, String> {
             match self.design.mode {
@@ -487,6 +508,30 @@ impl App {
         t
     }
 
+    /// Fetch extra font files (browser); natively they are all embedded.
+    fn fetch_fonts(&mut self, ctx: &egui::Context, files: Vec<&'static str>) {
+        for f in files {
+            if !self.fetching.insert(f) {
+                continue;
+            }
+            let tx = self.font_tx.clone();
+            #[cfg(target_arch = "wasm32")]
+            {
+                let ctx = ctx.clone();
+                wasm_bindgen_futures::spawn_local(async move {
+                    let r = fetch_bytes(&format!("pkg/fonts/{f}")).await;
+                    let _ = tx.send((f, r));
+                    ctx.request_repaint();
+                });
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let _ = tx.send((f, Err("nicht eingebaut".into())));
+                ctx.request_repaint();
+            }
+        }
+    }
+
     /// Ask for a picture file; it lands in the library and goes to `target`.
     pub fn pick_image(&mut self, ctx: &egui::Context, target: Target) {
         let (tx, rx) = std::sync::mpsc::channel::<Option<ImageFile>>();
@@ -552,6 +597,24 @@ impl App {
     }
 
     fn poll(&mut self, ctx: &egui::Context) {
+        while let Ok((file, r)) = self.font_rx.try_recv() {
+            self.fetching.remove(file);
+            match r {
+                Ok(data) => {
+                    self.fonts.add(file, data);
+                    if matches!(&self.message, Some((m, false)) if m.starts_with("Lade Schrift")) {
+                        self.message = None;
+                    }
+                }
+                Err(e) => {
+                    self.font_failed.insert(file);
+                    self.message = Some((format!("Schrift {file} nicht ladbar: {e}"), true));
+                }
+            }
+            self.font = None;
+            self.rendered = None;
+            self.thumbs_key = None;
+        }
         if let Some((rx, target)) = &self.file_rx
             && let Ok(file) = rx.try_recv()
         {
@@ -933,6 +996,21 @@ impl App {
         }
         ctx.request_repaint();
     }
+}
+
+/// GET `url` (relative to the page) as bytes.
+#[cfg(target_arch = "wasm32")]
+async fn fetch_bytes(url: &str) -> Result<Vec<u8>, String> {
+    use wasm_bindgen::JsCast;
+    use wasm_bindgen_futures::JsFuture;
+    let err = |e: wasm_bindgen::JsValue| e.as_string().unwrap_or_else(|| format!("{e:?}"));
+    let window = web_sys::window().ok_or("kein Browserfenster")?;
+    let resp: web_sys::Response = JsFuture::from(window.fetch_with_str(url)).await.map_err(err)?.dyn_into().map_err(err)?;
+    if !resp.ok() {
+        return Err(format!("HTTP {}", resp.status()));
+    }
+    let buf = JsFuture::from(resp.array_buffer().map_err(err)?).await.map_err(err)?;
+    Ok(js_sys::Uint8Array::new(&buf).to_vec())
 }
 
 /// The page as black-on-white pixels.

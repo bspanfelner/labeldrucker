@@ -3,15 +3,63 @@
 use katasymbol_core::label::Picture;
 use katasymbol_core::text::{self, FontVec, VariableFont};
 
+/// Embedded in the desktop app; fetched in the browser on first use.
+#[cfg(not(target_arch = "wasm32"))]
+macro_rules! extra_bytes {
+    ($f:literal) => {
+        include_bytes!(concat!("../assets/fonts/extra/", $f))
+    };
+}
+#[cfg(target_arch = "wasm32")]
+macro_rules! extra_bytes {
+    ($f:literal) => {
+        &[]
+    };
+}
+macro_rules! extra {
+    ($($fam:literal => $file:literal),* $(,)?) => {
+        /// Extra fonts shipped with the app (OFL / Apache, see
+        /// `assets/fonts/extra/LICENSES.txt`): family, file, data.
+        pub const EXTRA: &[(&str, &str, &[u8])] = &[$(($fam, $file, extra_bytes!($file))),*];
+    };
+}
+extra! {
+    "Roboto Condensed" => "RobotoCondensed.ttf",
+    "Oswald" => "Oswald.ttf",
+    "Bebas Neue" => "BebasNeue-Regular.ttf",
+    "Anton" => "Anton-Regular.ttf",
+    "Nunito" => "Nunito.ttf",
+    "Comfortaa" => "Comfortaa.ttf",
+    "Atkinson Hyperlegible" => "AtkinsonHyperlegible-Regular.ttf",
+    "Atkinson Hyperlegible" => "AtkinsonHyperlegible-Bold.ttf",
+    "Roboto Slab" => "RobotoSlab.ttf",
+    "Playfair Display" => "PlayfairDisplay.ttf",
+    "Courier Prime" => "CourierPrime-Regular.ttf",
+    "Courier Prime" => "CourierPrime-Bold.ttf",
+    "Special Elite" => "SpecialElite-Regular.ttf",
+    "Black Ops One" => "BlackOpsOne-Regular.ttf",
+    "Allerta Stencil" => "AllertaStencil-Regular.ttf",
+    "Pacifico" => "Pacifico-Regular.ttf",
+    "Dancing Script" => "DancingScript.ttf",
+    "Caveat" => "Caveat.ttf",
+    "Lobster" => "Lobster-Regular.ttf",
+    "Press Start 2P" => "PressStart2P-Regular.ttf",
+    "Permanent Marker" => "PermanentMarker-Regular.ttf",
+}
+
 /// System fonts, by family name.
 pub struct Fonts {
     db: fontdb::Database,
     pub families: Vec<String>,
+    /// Extra font files loaded so far (all of them natively).
+    loaded: std::collections::HashSet<&'static str>,
 }
 
 impl Fonts {
     /// System fonts (native) or the bundled fonts (web), plus the bundled
-    /// ones everywhere so saved designs look the same on every platform.
+    /// ones everywhere so saved designs look the same on every platform,
+    /// plus the extra fonts (natively loaded, in the browser listed and
+    /// fetched when chosen).
     pub fn system() -> Self {
         let mut db = fontdb::Database::new();
         #[cfg(not(target_arch = "wasm32"))]
@@ -19,11 +67,30 @@ impl Fonts {
         for data in BUNDLED {
             db.load_font_data(data.to_vec());
         }
+        let mut loaded = std::collections::HashSet::new();
+        for (_, file, data) in EXTRA {
+            if !data.is_empty() {
+                db.load_font_data(data.to_vec());
+                loaded.insert(*file);
+            }
+        }
         let mut families: Vec<String> =
             db.faces().filter_map(|f| f.families.first().map(|(n, _)| n.clone())).collect();
+        families.extend(EXTRA.iter().map(|(fam, _, _)| fam.to_string()));
         families.sort_by_key(|f| f.to_lowercase());
         families.dedup();
-        Self { db, families }
+        Self { db, families, loaded }
+    }
+
+    /// Files of `family` still to fetch before it can be used.
+    pub fn missing(&self, family: &str) -> Vec<&'static str> {
+        EXTRA.iter().filter(|(fam, file, _)| *fam == family && !self.loaded.contains(file)).map(|(_, f, _)| *f).collect()
+    }
+
+    /// Add a fetched extra font file.
+    pub fn add(&mut self, file: &'static str, data: Vec<u8>) {
+        self.db.load_font_data(data);
+        self.loaded.insert(file);
     }
 
     /// A sensible default family that exists on this system.

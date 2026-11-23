@@ -12,5 +12,8 @@ cargo build -p katasymbol-webapp --target wasm32-unknown-unknown --profile web
 wasm-bindgen --target web --no-typescript --out-dir web/pkg \
   target/wasm32-unknown-unknown/web/katasymbol_webapp.wasm
 echo "$KATASYMBOL_BUILD" > web/pkg/build.txt
+# Extra fonts, fetched by the app when the user picks one.
+mkdir -p web/pkg/fonts
+cp crates/katasymbol-app/assets/fonts/extra/*.ttf crates/katasymbol-app/assets/fonts/extra/LICENSES.txt web/pkg/fonts/
 echo "Built web/ ($KATASYMBOL_BUILD). Serve it over HTTPS (or http://localhost), e.g.:"
 echo "  python3 -m http.server -d web 8080"
