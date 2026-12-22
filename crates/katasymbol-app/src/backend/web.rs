@@ -331,12 +331,22 @@ async fn with_pt(shared: &Shared, send: &Send, job: PtJob<'_>) -> Result<brother
 
 async fn reopen(shared: &Shared, send: &Send) -> Result<PtPrinter<SerialLink>, String> {
     let port = shared.borrow().port.clone();
-    let port = match port {
+    let mut port = match port {
         Some(p) => p,
         None => SerialLink::remembered().await.ok_or_else(|| "Nicht verbunden – erst „Verbinden“ klicken.".to_string())?,
     };
     send(Ev::Progress("Verbinde erneut mit dem Brother-Drucker …".into()));
-    match SerialLink::open(port.clone()).await {
+    let mut opened = SerialLink::open(port.clone()).await;
+    // The browser may hand out a new port object after the printer was off.
+    if opened.is_err() {
+        if let Some(other) = SerialLink::remembered().await.filter(|p| p != &port) {
+            opened = SerialLink::open(other.clone()).await;
+            if opened.is_ok() {
+                port = other;
+            }
+        }
+    }
+    match opened {
         Ok(link) => {
             watch_pt(&link, send);
             shared.borrow_mut().port = Some(port);

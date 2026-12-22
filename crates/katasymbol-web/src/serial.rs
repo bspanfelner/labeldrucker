@@ -29,6 +29,18 @@ async fn call(obj: &JsValue, method: &str, args: &[JsValue]) -> std::result::Res
     if r.is_instance_of::<js_sys::Promise>() { JsFuture::from(js_sys::Promise::from(r)).await } else { Ok(r) }
 }
 
+/// Let go of the streams and close the port, ignoring what fails: after the
+/// printer dropped the connection the port must be closed before it can be
+/// opened again.
+async fn release(port: &JsValue, reader: &JsValue, writer: &JsValue) {
+    let _ = call(reader, "cancel", &[]).await;
+    let _ = call(reader, "releaseLock", &[]).await;
+    let _ = call(writer, "releaseLock", &[]).await;
+    if let Err(e) = call(port, "close", &[]).await {
+        trace(format!("-- Schließen: {}", js_message(&e)));
+    }
+}
+
 fn link_err(what: &str, e: &JsValue) -> Error {
     Error::Link(format!("{what}: {}", js_message(e)))
 }
@@ -86,15 +98,34 @@ impl SerialLink {
         // RFCOMM ignores the rate, but `open` requires one.
         let _ = js_sys::Reflect::set(&opts, &"baudRate".into(), &JsValue::from(9600));
         let _ = js_sys::Reflect::set(&opts, &"bufferSize".into(), &JsValue::from(4096));
-        if let Err(e) = call(&port, "open", &[opts.into()]).await {
-            let msg = js_message(&e);
-            // Open already (e.g. by this page before a reload): use it as is.
-            if !msg.contains("already open") {
-                trace(format!("-- Öffnen fehlgeschlagen: {msg}"));
-                return Err(Error::Link(format!(
-                    "Verbindung fehlgeschlagen ({msg}). Ist der Drucker an, im System gekoppelt und mit keinem anderen Gerät verbunden?"
-                )));
+        let mut opened = call(&port, "open", &[opts.clone().into()]).await;
+        if let Err(e) = &opened {
+            // Still open from a connection the printer dropped (it switched
+            // itself off): close it and open it afresh.
+            if js_message(e).contains("already open") {
+                trace("-- Port noch offen, schließe ihn");
+                if let Err(e) = call(&port, "close", &[]).await {
+                    trace(format!("-- Schließen: {}", js_message(&e)));
+                }
+                opened = call(&port, "open", &[opts.into()]).await;
             }
+        }
+        if let Err(e) = opened {
+            let msg = js_message(&e);
+            trace(format!("-- Öffnen fehlgeschlagen: {msg}"));
+            return Err(Error::Link(format!(
+                "Verbindung fehlgeschlagen ({msg}). Ist der Drucker an, im System gekoppelt und mit keinem anderen Gerät verbunden?"
+            )));
+        }
+        // A port left over from a dropped connection can be open without
+        // streams: open it once more.
+        if get(&port, "readable").is_none() || get(&port, "writable").is_none() {
+            trace("-- Port ohne Datenströme, öffne neu");
+            let _ = call(&port, "close", &[]).await;
+            let opts = js_sys::Object::new();
+            let _ = js_sys::Reflect::set(&opts, &"baudRate".into(), &JsValue::from(9600));
+            let _ = js_sys::Reflect::set(&opts, &"bufferSize".into(), &JsValue::from(4096));
+            call(&port, "open", &[opts.into()]).await.map_err(|e| link_err("Erneut öffnen", &e))?;
         }
         let writable = get(&port, "writable").ok_or_else(|| Error::Link("Port nicht beschreibbar".into()))?;
         let readable = get(&port, "readable").ok_or_else(|| Error::Link("Port nicht lesbar".into()))?;
@@ -111,6 +142,7 @@ impl SerialLink {
         };
         // Read until the port closes, collecting the bytes.
         let (rx, open, lost) = (link.rx.clone(), link.open.clone(), link.on_lost.clone());
+        let (port, writer) = (link.port.clone(), link.writer.clone());
         wasm_bindgen_futures::spawn_local(async move {
             loop {
                 match call(&reader, "read", &[]).await {
@@ -132,6 +164,7 @@ impl SerialLink {
             }
             if open.replace(false) {
                 trace("-- Verbindung beendet");
+                release(&port, &reader, &writer).await;
                 if let Some(f) = lost.borrow().as_ref() {
                     f();
                 }
@@ -157,10 +190,7 @@ impl SerialLink {
     /// Release the port (it can be reopened later without the chooser).
     pub async fn close(self) {
         self.open.set(false);
-        let _ = call(&self.reader, "cancel", &[]).await;
-        let _ = call(&self.reader, "releaseLock", &[]).await;
-        let _ = call(&self.writer, "releaseLock", &[]).await;
-        let _ = call(&self.port, "close", &[]).await;
+        release(&self.port, &self.reader, &self.writer).await;
         trace("-- getrennt");
     }
 }
