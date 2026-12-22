@@ -1,9 +1,9 @@
 //! Render every frame style and every pictogram into PNG contact sheets:
 //! `cargo run -p katasymbol-core --example sheet -- OUT_DIR [font.ttf]`
-//! writes `frames.png`, `icons.png`, `pictos.png` and `screws.png`.
+//! writes `frames.png`, `icons.png`, `pictos.png`, `screws.png` and `placement.png`.
 use katasymbol_core::draw::{Canvas, Rect};
 use katasymbol_core::icons;
-use katasymbol_core::label::{Category, Frame, FrameStyle, Label};
+use katasymbol_core::label::{Category, Frame, FrameStyle, IconPlace, Label};
 use katasymbol_core::page::HEAD_DOTS;
 use katasymbol_core::text;
 
@@ -86,5 +86,30 @@ fn main() {
         screws.push(label.canvas(&font, &icon_font, None));
     }
     save(&screws, 2, &format!("{dir}/screws.png"));
+
+    // Icon placement: beside, under and over the text, on E16 and 12 mm Brother tape.
+    let mut places = Vec::new();
+    for height in [HEAD_DOTS, 70] {
+        for (place, sep, align, right) in [
+            (IconPlace::Beside, false, text::Align::Center, false),
+            (IconPlace::Below, false, text::Align::Center, false),
+            (IconPlace::Below, true, text::Align::Center, true),
+            (IconPlace::Above, false, text::Align::Left, true),
+        ] {
+            let label = Label {
+                length: 300,
+                height,
+                text: "M6×30".into(),
+                icon_left: Some('\u{e044}'),
+                icon_right: right.then_some('\u{e047}'),
+                icon_place: place,
+                separator: sep,
+                align,
+                ..Label::default()
+            };
+            places.push(label.canvas(&font, &icon_font, None));
+        }
+    }
+    save(&places, 4, &format!("{dir}/placement.png"));
     save(&strips, 2, &format!("{dir}/icons.png"));
 }

@@ -5,7 +5,7 @@ use crate::{App, Mode, Slot, Target};
 use eframe::egui::{self, Color32, RichText, Sense, Stroke};
 use katasymbol_core::icons;
 use crate::THUMB_LEN;
-use katasymbol_core::label::{Category, Frame, FrameStyle};
+use katasymbol_core::label::{Category, Frame, FrameStyle, IconPlace};
 use katasymbol_core::text::Align;
 
 /// Toggle-style button.
@@ -271,9 +271,24 @@ impl App {
                 ui.vertical(|ui| {
                     ui.horizontal(|ui| {
                         ui.label("Größe");
-                        ui.add(egui::Slider::new(&mut l.icon_scale, 0.4..=1.0).custom_formatter(|v, _| format!("{:.0} %", v * 100.0)));
+                        // Under or over the text the icons get half the height at 100 %, up to 70 %.
+                        let max = if l.icon_place == IconPlace::Beside { 1.0 } else { 1.4 };
+                        l.icon_scale = l.icon_scale.min(max);
+                        ui.add(egui::Slider::new(&mut l.icon_scale, 0.4..=max).custom_formatter(|v, _| format!("{:.0} %", v * 100.0)));
                     });
                     ui.checkbox(&mut l.separator, "Trennstrich");
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                        for (p, name, tip) in [
+                            (IconPlace::Beside, "Seitlich", "Symbole links und rechts vom Text"),
+                            (IconPlace::Below, "Unten", "Symbole in einer Reihe unter dem Text"),
+                            (IconPlace::Above, "Oben", "Symbole in einer Reihe über dem Text"),
+                        ] {
+                            if ui.add(egui::Button::new(RichText::new(name).size(12.5)).selected(l.icon_place == p)).on_hover_text(tip).clicked() {
+                                l.icon_place = p;
+                            }
+                        }
+                    });
                 });
             });
             // The user's picture in the selected slot: how it prints.

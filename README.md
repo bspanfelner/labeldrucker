@@ -99,7 +99,7 @@ Click *Suchen* (desktop) or *Verbinden* (web) to find the printer; the app
 connects on demand and reconnects after the printer has powered off. Labels are
 text (any system font plus 19 bundled ones: condensed, rounded, slab, typewriter,
 stencil, script; the web app fetches those on first use) or a picture, with up to
-two pictograms and one of 66 frame styles in seven categories (classic,
+two pictograms (beside the text, or in a row under or over it) and one of 66 frame styles in seven categories (classic,
 decorative, work, birthday, Christmas, storage, nature). Pictograms: ~370 Font
 Awesome icons, hand-drawn screws, threads, drives, nuts and fixings, and the
 user's own pictures. Pictures opened (or dragged in) go to *Eigene Bilder*, are
