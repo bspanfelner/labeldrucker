@@ -31,6 +31,7 @@ pub const I_COPY: &str = "\u{f0c5}";
 pub const I_TIMES: &str = "\u{f00d}";
 pub const I_ARROWS_H: &str = "\u{f07e}";
 pub const I_UNDO: &str = "\u{f0e2}";
+pub const I_ROTATE: &str = "\u{f01e}";
 pub const I_CIRCLE: &str = "\u{f111}";
 pub const I_COG: &str = "\u{f013}";
 pub const I_CUT: &str = "\u{f0c4}";

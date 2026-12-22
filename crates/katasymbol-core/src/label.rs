@@ -56,6 +56,10 @@ pub struct Label {
     /// A thin line between icons and text.
     pub separator: bool,
     pub icon_place: IconPlace,
+    /// Quarter turns clockwise of the left and right icon.
+    pub icon_turn: [u8; 2],
+    /// Mirror the left and right icon (left to right, before turning).
+    pub icon_flip: [bool; 2],
     pub frame: Frame,
     pub invert: bool,
     /// Blank space at the start and end of the label (the cut edges), dots.
@@ -81,6 +85,8 @@ impl Default for Label {
             icon_scale: 0.9,
             separator: false,
             icon_place: IconPlace::Beside,
+            icon_turn: [0; 2],
+            icon_flip: [false; 2],
             frame: Frame::default(),
             invert: false,
             end_margin: DEFAULT_END_MARGIN,
@@ -121,6 +127,12 @@ impl Label {
         }
     }
 
+    /// Width / height of the icon in slot `i` (0 left, 1 right), turned.
+    fn slot_aspect(&self, i: usize, ch: char) -> f32 {
+        let a = self.icon_aspect(ch).max(0.1);
+        if self.icon_turn[i] % 2 == 1 { 1.0 / a } else { a }
+    }
+
     fn icon_gap(&self) -> f32 {
         self.frame.padding.max(4.0) * if self.separator { 2.0 } else { 1.0 }
     }
@@ -137,13 +149,13 @@ impl Label {
         let mut separators = Vec::new();
         // Wide pictograms get their width (at most half the content each),
         // a narrower box then shrinks them in height.
-        let size = |ch: char| {
-            let a = self.icon_aspect(ch).max(0.1);
+        let size = |i: usize, ch: char| {
+            let a = self.slot_aspect(i, ch);
             let w = (side * a).min(content.w() / 2.0);
             (w, w / a)
         };
         if let Some(ch) = self.icon_left {
-            let (w, h) = size(ch);
+            let (w, h) = size(0, ch);
             let y0 = content.y0 + (content.h() - h) / 2.0;
             icons[0] = Some((ch, Rect::new(content.x0, y0, content.x0 + w, y0 + h)));
             body.x0 += w + gap;
@@ -153,7 +165,7 @@ impl Label {
             }
         }
         if let Some(ch) = self.icon_right {
-            let (w, h) = size(ch);
+            let (w, h) = size(1, ch);
             let y0 = content.y0 + (content.h() - h) / 2.0;
             icons[1] = Some((ch, Rect::new(content.x1 - w, y0, content.x1, y0 + h)));
             body.x1 -= w + gap;
@@ -171,11 +183,8 @@ impl Label {
         let strip = (content.h() * self.icon_scale * 0.5).max(0.0);
         let gap_v = (content.h() * 0.05).max(2.0) * if self.separator { 2.0 } else { 1.0 };
         let gap_h = self.icon_gap();
-        let chars: Vec<char> = [self.icon_left, self.icon_right].into_iter().flatten().collect();
-        let mut sizes: Vec<(f32, f32)> = chars.iter().map(|&ch| {
-            let a = self.icon_aspect(ch).max(0.1);
-            (strip * a, strip)
-        }).collect();
+        let slots: Vec<(usize, char)> = [self.icon_left, self.icon_right].into_iter().enumerate().filter_map(|(i, c)| Some((i, c?))).collect();
+        let mut sizes: Vec<(f32, f32)> = slots.iter().map(|&(i, ch)| (strip * self.slot_aspect(i, ch), strip)).collect();
         // Shrink the row if it is wider than the label.
         let gaps = gap_h * (sizes.len() as f32 - 1.0);
         let total: f32 = sizes.iter().map(|s| s.0).sum::<f32>() + gaps;
@@ -234,11 +243,21 @@ impl Label {
         let area = self.area(c.width);
         let content = self.frame.draw(&mut c, area, icons);
         let l = self.layout(content);
-        for (ch, r) in l.icons.iter().flatten() {
-            match self.custom(*ch) {
-                Some(p) => c.picture(p, *r, 0),
-                None => crate::icons::draw(&mut c, icons, *ch, *r),
+        for (i, (ch, r)) in l.icons.iter().enumerate().filter_map(|(i, x)| Some((i, (*x)?))) {
+            let (turn, flip) = (self.icon_turn[i] % 4, self.icon_flip[i]);
+            let draw = |c: &mut Canvas, r: Rect| match self.custom(ch) {
+                Some(p) => c.picture(p, r, 0),
+                None => crate::icons::draw(c, icons, ch, r),
+            };
+            if turn == 0 && !flip {
+                draw(&mut c, r);
+                continue;
             }
+            // Drawn upright into a scratch canvas, then turned into place.
+            let (w, h) = if turn % 2 == 1 { (r.h(), r.w()) } else { (r.w(), r.h()) };
+            let mut s = Canvas::new(w.ceil() as usize + 2, h.ceil() as usize + 2);
+            draw(&mut s, Rect::new(1.0, 1.0, 1.0 + w, 1.0 + h));
+            c.blit_turned(&s, r.x0.floor() as i32 - 1, r.y0.floor() as i32 - 1, turn, flip);
         }
         for s in &l.separators {
             c.fill_rect(*s, 1.0);
@@ -348,6 +367,39 @@ mod tests {
         let c = label(&pic).canvas(&i, &i, None);
         let right = ink(&c, m + 150, m + 240) as f32 / (90.0 * 86.0);
         assert!((0.35..0.65).contains(&right), "dithered gray covers {right}");
+    }
+
+    #[test]
+    fn icons_turn_and_mirror() {
+        // A square picture, black on its left half.
+        let gray = (0..40 * 40).map(|i| if i % 40 < 20 { 0 } else { 255 }).collect();
+        let pic = Picture { width: 40, height: 40, gray, threshold: 128, dither: false };
+        let ch = icons::custom(1);
+        let i = icons::font();
+        let ink = |turn: u8, flip: bool| {
+            let l = Label {
+                length: 400,
+                icon_left: Some(ch),
+                icon_turn: [turn, 0],
+                icon_flip: [flip, false],
+                custom_icons: vec![(ch, std::sync::Arc::new(pic.clone()))],
+                ..Label::default()
+            };
+            let lay = l.layout(l.frame.draw(&mut Canvas::new(400, HEAD_DOTS), l.area(400), &i));
+            let r = lay.icons[0].unwrap().1;
+            let c = l.canvas(&i, &i, None);
+            let (cx, cy) = ((r.x0 + r.x1) / 2.0, (r.y0 + r.y1) / 2.0);
+            let at = |x: f32, y: f32| c.get(x as usize, y as usize) >= 0.5;
+            let q = r.w() / 4.0;
+            // left, right, top, bottom
+            [at(cx - q, cy), at(cx + q, cy), at(cx, cy - q), at(cx, cy + q)]
+        };
+        assert_eq!(ink(0, false), [true, false, false, false]);
+        assert_eq!(ink(0, true), [false, true, false, false]);
+        assert_eq!(ink(1, false)[2..], [true, false]);
+        assert_eq!(ink(2, false)[..2], [false, true]);
+        assert_eq!(ink(3, false)[2..], [false, true]);
+        assert_eq!(ink(1, true)[2..], [false, true]);
     }
 
     #[test]

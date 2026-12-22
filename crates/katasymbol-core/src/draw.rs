@@ -322,6 +322,28 @@ impl Canvas {
         }
     }
 
+    /// Add `src` with its top-left corner at (`x0`, `y0`), mirrored left to
+    /// right if `flip`, then turned `turn` quarter turns clockwise.
+    pub fn blit_turned(&mut self, src: &Canvas, x0: i32, y0: i32, turn: u8, flip: bool) {
+        let (w, h) = (src.width, src.height);
+        for v in 0..h {
+            for u in 0..w {
+                let ink = src.get(u, v);
+                if ink <= 0.0 {
+                    continue;
+                }
+                let u = if flip { w - 1 - u } else { u };
+                let (x, y) = match turn % 4 {
+                    0 => (u, v),
+                    1 => (h - 1 - v, u),
+                    2 => (w - 1 - u, h - 1 - v),
+                    _ => (v, w - 1 - u),
+                };
+                self.add(x0 + x as i32, y0 + y as i32, ink);
+            }
+        }
+    }
+
     pub fn invert(&mut self) {
         for v in &mut self.ink {
             *v = if *v >= 0.5 { 0.0 } else { 1.0 };

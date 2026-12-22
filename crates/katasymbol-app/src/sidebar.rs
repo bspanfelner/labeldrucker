@@ -265,6 +265,21 @@ impl App {
                                 if slot == Slot::Left { self.design.label.icon_left = None } else { self.design.label.icon_right = None }
                             }
                         });
+                        if icon.is_some() {
+                            let k = if slot == Slot::Left { 0 } else { 1 };
+                            let l = &mut self.design.label;
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 2.0;
+                                let turn = l.icon_turn[k] % 4;
+                                let tip = format!("Um 90° drehen (jetzt {}°)", turn as u32 * 90);
+                                if ui.add(egui::Button::new(I_ROTATE).small().selected(turn != 0)).on_hover_text(tip).clicked() {
+                                    l.icon_turn[k] = (turn + 1) % 4;
+                                }
+                                if ui.add(egui::Button::new(I_ARROWS_H).small().selected(l.icon_flip[k])).on_hover_text("Spiegeln").clicked() {
+                                    l.icon_flip[k] = !l.icon_flip[k];
+                                }
+                            });
+                        }
                     });
                 }
                 let l = &mut self.design.label;
