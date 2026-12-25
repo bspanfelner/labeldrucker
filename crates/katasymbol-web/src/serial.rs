@@ -18,6 +18,9 @@ use wasm_bindgen_futures::JsFuture;
 /// The Serial Port Profile's service class.
 pub const SPP: &str = "00001101-0000-1000-8000-00805f9b34fb";
 
+/// How often [`SerialLink::open`] tries before it gives up.
+const OPEN_ATTEMPTS: u32 = 3;
+
 fn get(o: &JsValue, k: &str) -> Option<JsValue> {
     js_sys::Reflect::get(o, &k.into()).ok().filter(|v| !v.is_undefined() && !v.is_null())
 }
@@ -83,12 +86,20 @@ impl SerialLink {
         Self::open(port).await
     }
 
-    /// A port picked earlier in this browser (permission granted), if any.
-    pub async fn remembered() -> Option<SerialPort> {
-        let ports = call(&serial().ok()?, "getPorts", &[]).await.ok()?;
-        js_sys::Array::from(&ports).iter().find(|p| {
-            call_info(p).is_some_and(|i| get(&i, "bluetoothServiceClassId").and_then(|s| s.as_string()).is_some_and(|s| s.eq_ignore_ascii_case(SPP)))
-        })
+    /// Every Bluetooth serial port picked earlier in this browser. There can
+    /// be several (another paired device that offers SPP, picked by mistake),
+    /// and `getInfo()` names neither device nor address, so callers try them
+    /// in turn.
+    pub async fn remembered_all() -> Vec<SerialPort> {
+        let Ok(serial) = serial() else { return Vec::new() };
+        let Ok(ports) = call(&serial, "getPorts", &[]).await else { return Vec::new() };
+        js_sys::Array::from(&ports)
+            .iter()
+            .filter(|p| {
+                call_info(p)
+                    .is_some_and(|i| get(&i, "bluetoothServiceClassId").and_then(|s| s.as_string()).is_some_and(|s| s.eq_ignore_ascii_case(SPP)))
+            })
+            .collect()
     }
 
     /// Open `port` and start reading from it.
@@ -107,15 +118,26 @@ impl SerialLink {
                 if let Err(e) = call(&port, "close", &[]).await {
                     trace(format!("-- Schließen: {}", js_message(&e)));
                 }
-                opened = call(&port, "open", &[opts.into()]).await;
+                opened = call(&port, "open", &[opts.clone().into()]).await;
+            }
+        }
+        // Chrome on macOS: the first connect after the printer was paired
+        // or switched on often ends in "SDP query timeout" (a NetworkError),
+        // while an attempt right after it, the Bluetooth link still up,
+        // gets through.
+        for attempt in 2..=OPEN_ATTEMPTS {
+            match &opened {
+                Err(e) if js_message(e).contains("NetworkError") => {
+                    trace(format!("-- Öffnen fehlgeschlagen: {}; Versuch {attempt}/{OPEN_ATTEMPTS}", js_message(e)));
+                    opened = call(&port, "open", &[opts.clone().into()]).await;
+                }
+                _ => break,
             }
         }
         if let Err(e) = opened {
             let msg = js_message(&e);
             trace(format!("-- Öffnen fehlgeschlagen: {msg}"));
-            return Err(Error::Link(format!(
-                "Verbindung fehlgeschlagen ({msg}). Ist der Drucker an, im System gekoppelt und mit keinem anderen Gerät verbunden?"
-            )));
+            return Err(Error::Link(format!("Verbindung fehlgeschlagen ({msg})")));
         }
         // A port left over from a dropped connection can be open without
         // streams: open it once more.

@@ -78,9 +78,7 @@ async fn handle(cmd: Cmd, shared: Shared, send: &Send) {
                         Err(e) => send(Ev::Error(format!("{e} – ist der Drucker eingeschaltet?"))),
                     }
                 }
-                Err(e) => send(Ev::Error(format!(
-                    "Keine Verbindung: {e}. Der Drucker muss vorher in den Bluetooth-Einstellungen des Computers gekoppelt sein."
-                ))),
+                Err(e) => send(Ev::Error(format!("Keine Verbindung: {e}. {PT_HINT}"))),
             }
         }
         Cmd::Scan { all, .. } => {
@@ -329,35 +327,43 @@ async fn with_pt(shared: &Shared, send: &Send, job: PtJob<'_>) -> Result<brother
     r.map_err(|e| e.to_string())
 }
 
+/// What to check when the Brother's port does not open. The browser lists
+/// every paired device that offers a serial port, and after a restart macOS
+/// can lose the printer's services, so that it is missing from the chooser
+/// and another device (a laptop) is the one picked and opened.
+const PT_HINT: &str = "Ist der Drucker an und mit keinem anderen Gerät verbunden? \
+    Stand im Auswahldialog nicht „PT-P…“, sondern ein anderes Gerät, oder fehlt der Drucker dort: \
+    ihn in den Bluetooth-Einstellungen des Computers entfernen, neu koppeln und dann neu verbinden.";
+
 async fn reopen(shared: &Shared, send: &Send) -> Result<PtPrinter<SerialLink>, String> {
-    let port = shared.borrow().port.clone();
-    let mut port = match port {
-        Some(p) => p,
-        None => SerialLink::remembered().await.ok_or_else(|| "Nicht verbunden – erst „Verbinden“ klicken.".to_string())?,
-    };
+    // The port of this session first, then every port picked earlier: the
+    // browser may hand out a new port object after the printer was off, and
+    // a port granted for another device must not hide the printer's.
+    let mut ports: Vec<SerialPort> = shared.borrow().port.clone().into_iter().collect();
+    for p in SerialLink::remembered_all().await {
+        if !ports.contains(&p) {
+            ports.push(p);
+        }
+    }
+    if ports.is_empty() {
+        return Err("Nicht verbunden – erst „Verbinden“ klicken.".into());
+    }
     send(Ev::Progress("Verbinde erneut mit dem Brother-Drucker …".into()));
-    let mut opened = SerialLink::open(port.clone()).await;
-    // The browser may hand out a new port object after the printer was off.
-    if opened.is_err() {
-        if let Some(other) = SerialLink::remembered().await.filter(|p| p != &port) {
-            opened = SerialLink::open(other.clone()).await;
-            if opened.is_ok() {
-                port = other;
+    let mut last = None;
+    for port in ports {
+        match SerialLink::open(port.clone()).await {
+            Ok(link) => {
+                watch_pt(&link, send);
+                shared.borrow_mut().port = Some(port);
+                send(Ev::Connected(true));
+                return Ok(PtPrinter::new(link));
             }
+            Err(e) => last = Some(e),
         }
     }
-    match opened {
-        Ok(link) => {
-            watch_pt(&link, send);
-            shared.borrow_mut().port = Some(port);
-            send(Ev::Connected(true));
-            Ok(PtPrinter::new(link))
-        }
-        Err(e) => {
-            send(Ev::Connected(false));
-            Err(format!("Brother-Drucker nicht erreichbar – ist er eingeschaltet? ({e})"))
-        }
-    }
+    send(Ev::Connected(false));
+    let e = last.map(|e| e.to_string()).unwrap_or_default();
+    Err(format!("Brother-Drucker nicht erreichbar ({e}). {PT_HINT}"))
 }
 
 /// The error text, with how many answers the printer sent so far: tells a
